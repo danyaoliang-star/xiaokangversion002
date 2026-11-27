@@ -1,0 +1,22 @@
+# Local configuration and credentials
+**/.env
+!.env.example
+
+# Dependency and build output
+**/node_modules/
+**/dist/
+**/.runtime/
+**/build/
+**/DerivedData/
+**/xcuserdata/
+**/*.log
+*.dmp
+*.apk
+*.zip
+
+# Local editor and document QA output
+.docx-layout-qa/
+**/.idea/
+**/.vscode/
+.DS_Store
+Thumbs.db

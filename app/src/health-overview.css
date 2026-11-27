@@ -1,0 +1,121 @@
+.app-shell .health-main {
+  --health-ink:#17183f;
+  --health-muted:#5d6583;
+  --health-action:#454ec6;
+  background:radial-gradient(ellipse at 96% 0,#dbdcff 0,transparent 56%),linear-gradient(165deg,#e4ebff 0,#f1f2ff 55%,#f1f2ff 100%);
+  color:var(--health-ink);
+}
+.health-topbar { display:flex; align-items:center; gap:22px; padding:18px 21px 10px; min-height:76px }
+.health-topbar h1 { margin:0; font-size:28px; font-weight:750; line-height:1.15 }
+.health-topbar button { position:relative; min-height:44px; background:none; color:var(--health-muted); padding:0; border:none; font-weight:inherit }
+.health-topbar button[aria-current] { color:var(--health-ink) }
+.health-topbar button[aria-current]::after { content:''; position:absolute; bottom:0; left:50%; translate:-50% 0; width:21px; height:3px; border-radius:4px; background:#5365f5 }
+.health-device-tab { font-size:19px }
+.health-topbar .health-settings { flex:0 0 44px; margin-left:auto; background:#ffffffad; color:#323676; border-radius:16px }
+.health-subpage { gap:12px }
+.health-subpage h1 { font-size:23px }
+.health-subpage .health-settings { margin-left:0 }
+.health-main .page-member-switcher { padding:0 20px 14px }
+.health-main .member-pill.selected { background:linear-gradient(130deg,#5f5fe0,#454ed8); box-shadow:0 4px 12px #4f58b724 }
+.health-main .member-pill { border-radius:100px }
+.health-main .member-pill-select { font-size:14px; min-height:36px }
+.health-main .member-pill.selected .member-pill-select { color:#fff }
+.health-main .member-pill-select .member-avatar { width:36px;height:36px; border-radius:50% }
+.health-main .member-switcher-add { border-radius:50%; width:44px; height:44px }
+.app-shell .health-workspace { padding:0 17px 26px }
+.health-dashboard,.health-detail { display:grid; gap:17px; min-width:0 }
+.health-panel,.health-metric-card,.health-shortcut {
+  background:#fff;
+  border:1px solid #ffffff;
+  border-radius:23px;
+  box-shadow:0 5px 18px #393b7510;
+  color:var(--health-ink);
+  min-width:0;
+}
+.health-panel { padding:17px }
+.health-card-heading,.health-group-heading { display:flex; align-items:center; gap:10px; justify-content:space-between }
+.health-card-heading h2,.health-group-heading h2,.health-panel>h2 { font-size:18px; font-weight:700; margin:0; line-height:1.4 }
+.health-card-heading p,.health-state { font-size:12px; color:var(--health-muted); margin:4px 0 0; line-height:1.55 }
+.health-group-heading { padding:0 2px; margin-bottom:8px }
+.health-group-heading>span { color:var(--health-muted); font-size:12px }
+.health-icon { display:grid; place-items:center; flex:none; width:36px; height:36px; border-radius:12px; background:#efeeff; color:#514ac7 }
+.health-icon.blue { background:#ebefff;color:#4657c8 }
+.health-icon.mint { background:#e4f7f0;color:#0a7865 }
+.health-icon.peach { background:#fff1e5;color:#9c511c }
+.health-icon.purple { background:#f2ecff;color:#6246b9 }
+.health-ring-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin:18px -5px 0 }
+.health-ring { display:grid; justify-items:center; align-content:start; gap:5px; text-align:center; min-width:0 }
+.health-ring-dial { display:grid; place-items:center; position:relative; isolation:isolate; width:min(100%,78px); aspect-ratio:1; border-radius:50%; background:conic-gradient(var(--ring) var(--fill),#e9ebfa 0); margin-bottom:4px }
+.health-ring-dial::before { content:''; position:absolute; inset:6px; background:#fff; border-radius:50%; z-index:-1 }
+.health-ring-dial strong { font-size:23px; font-variant-numeric:tabular-nums }
+.health-ring-dial strong small { font-size:11px; margin-left:1px; color:inherit }
+.health-ring-dial>span { color:var(--health-muted); font-size:21px }
+.health-ring-dial.is-empty { background:conic-gradient(#dfe3f4 0 100%) }
+.health-ring>b { font-size:12px; line-height:1.35 }
+.health-ring>small { font-size:11px; color:var(--health-muted); line-height:1.3 }
+.health-ai-panel { background:linear-gradient(145deg,#fff 52%,#f7f6ff); }
+.health-ai-panel .health-card-heading,.health-insight-detail .health-card-heading { justify-content:flex-start }
+.health-ai-icon { width:43px; height:43px; color:white; background:linear-gradient(145deg,#6e67f0,#4d53d3); border-radius:15px }
+.health-insight-excerpt { margin:12px 0 2px; font-size:14px; color:#343958; overflow-wrap:anywhere; line-height:1.6 }
+.health-insight-actions { display:flex; justify-content:flex-end }
+.health-link { min-height:36px; justify-content:flex-start; padding:2px 0; text-align:left; font-weight:650; font-size:12px; color:#454ec6; background:none; border:0; gap:4px }
+.health-link svg { flex:none }
+.health-card-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px }
+.health-metric-card { display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start; text-align:left; gap:7px; padding:13px; }
+.health-metric-label { display:flex; align-items:center; gap:6px; color:var(--health-ink); font-size:13px; line-height:1.3; overflow-wrap:anywhere }
+.health-metric-label>i { display:grid; place-items:center; border-radius:8px; width:25px; height:25px; flex:none; color:var(--metric); background:var(--tint,#efeefe) }
+.health-metric-label>svg { margin-left:auto; flex:none; color:var(--health-muted) }
+.health-metric-number { display:flex; align-items:baseline; flex-wrap:wrap; column-gap:5px }
+.health-metric-number strong { font-size:clamp(21px,6.5vw,29px); line-height:1.12; font-variant-numeric:tabular-nums; letter-spacing:-.035em; max-width:100%; overflow-wrap:anywhere }
+.health-metric-number small,.health-metric-meta { color:var(--health-muted); font-size:11px; line-height:1.35 }
+.health-metric-date { margin-top:auto }
+.health-metric-empty { color:var(--health-muted); font-size:13px; padding:3px 0 }
+.health-sparkline { width:100%; height:36px; color:var(--metric); background:var(--tint); border-radius:8px; padding:1px 3px }
+.health-plan-progress { display:block; width:100%; height:7px; margin-top:13px; appearance:none; border:0; border-radius:12px; background:#e7e9fc; overflow:hidden }
+.health-plan-progress::-webkit-progress-bar { background:#e7e9fc }
+.health-plan-progress::-webkit-progress-value { background:#5365f5; border-radius:12px }
+.health-plan-progress::-moz-progress-bar { background:#5365f5; border-radius:12px }
+.health-plan-list,.health-source-list,.health-timeline ol { list-style:none; padding:0; margin:10px 0 0 }
+.health-plan-list li,.health-shortcut { display:flex; align-items:center; gap:8px; justify-content:flex-start }
+.health-plan-list li { padding:9px 0; border-bottom:1px solid #eeedf7 }
+.health-plan-list li:last-child { padding-bottom:0; border:0 }
+.health-plan-list li>span:nth-child(2),.health-shortcut>span:nth-child(2) { flex:1; min-width:0; overflow-wrap:anywhere }
+.health-plan-list small,.health-shortcut small,.health-source-list small { display:block; color:var(--health-muted); margin-top:3px; line-height:1.4 }
+.health-checkin { flex:none; min-height:38px; border-radius:20px; padding:6px 13px; background:#eef0ff; color:var(--health-action); font-size:12px; font-weight:650 }
+.health-shortcut { text-align:left; padding:12px 9px; font-size:13px }
+.health-shortcut .health-icon { width:29px;height:29px;border-radius:9px }
+.health-shortcut>svg { flex:none;color:var(--health-muted) }
+.health-shortcut small { font-size:10px }
+.health-source-list li { border-top:1px solid #eeedf7; padding:10px 0; overflow-wrap:anywhere }
+.health-source-list .health-link { min-height:32px }
+.health-detail-controls { display:flex; align-items:center; flex-wrap:wrap; gap:7px; margin:10px 0 }
+.health-detail-controls select,.health-timeline select { max-width:50%; padding:7px; font-size:12px }
+.health-insight-detail .markdown-message { margin-top:14px; line-height:1.7 }
+.health-insight-detail hr { border:0; border-top:1px solid #eeedf7; margin:16px 0 }
+.health-insight-detail h3 { margin:14px 0 5px }
+.health-insight-detail p { margin-bottom:6px }
+.health-pin-settings summary { cursor:pointer; display:flex; align-items:center; gap:6px; font-weight:650; min-height:32px }
+.health-pin-settings>div { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px }
+.health-pin-settings button { border-radius:19px; padding:6px 9px; background:#f2f2fc; color:var(--health-muted); font-size:12px }
+.health-pin-settings button[aria-pressed="true"] { background:#e4e7ff;color:var(--health-action) }
+.health-timeline li { display:flex; align-items:flex-start; gap:9px; position:relative; padding:8px 0 }
+.health-timeline li:not(:last-child)::before { content:''; position:absolute; left:17px; top:44px; bottom:-8px; border-left:1px solid #e2e5f7 }
+.health-timeline li button { display:flex; flex-direction:column; align-items:flex-start; gap:4px; border:0; background:none; padding:0; text-align:left; color:inherit; min-width:0; overflow-wrap:anywhere }
+.health-timeline li small { color:var(--health-muted) }
+.health-device-data { margin:18px 0 }
+.health-main .health-source-main small,.health-main .health-connection-state,.health-main .health-platform-note,
+.health-main .health-privacy-card p,.health-main .health-privacy-card small,.health-main .health-hardware small,
+.health-main .health-hardware>p,.health-main .health-disconnect { color:var(--health-muted) }
+.app-shell .bottom-navigation { flex:none; align-self:center; width:calc(100% - 24px); padding:4px 7px; border:1px solid #fff; border-radius:26px; background:#fffffff5; box-shadow:0 4px 17px #28245b18 }
+.app-shell:has(> .health-main) .bottom-navigation { margin:3px 0 7px }
+.app-shell .bottom-navigation button { min-height:49px; gap:3px; color:#646683 }
+.app-shell .bottom-navigation button.selected { color:#393cb2 }
+.app-shell .bottom-navigation button.selected svg { fill:none; stroke:currentColor; stroke-width:2.5; background:none; padding:0; border-radius:0 }
+@media(max-width:360px) {
+  .app-shell .health-workspace { padding-inline:11px }
+  .health-topbar { padding-inline:15px }
+  .health-main .page-member-switcher { padding-inline:14px }
+  .health-panel,.health-metric-card { padding:12px }
+  .health-ring-dial { max-width:67px }
+  .health-shortcut { gap:5px }
+}
