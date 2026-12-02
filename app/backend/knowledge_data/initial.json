@@ -1,0 +1,193 @@
+[
+  {
+    "source_key": "china-lipids-primary",
+    "title": "中国血脂管理指南（基层版2024年）",
+    "publisher": "中国血脂管理指南修订联合专家委员会（《中国全科医学》）",
+    "version": "基层版 2024 / 条目修订 1",
+    "published_on": "2024-04-08",
+    "url": "https://www.chinagp.net/CN/Y2024/V27/I20/2429",
+    "rights": "期刊开放获取声明为 CC BY-NC-ND 4.0。条目仅记载独立表述的医学事实和链接，不复制、翻译或打包文章。人工审核需复核实际使用方式。",
+    "chunks": [
+      {
+        "entry_key": "ldl-definition",
+        "title": "LDL-C 指标含义",
+        "summary": "LDL-C 是血液中由低密度脂蛋白携带的胆固醇。LDL-C 升高与动脉粥样硬化性心血管疾病风险有关，也是血脂管理优先关注的指标。",
+        "category": "lipids",
+        "indicator_code": "ldl",
+        "standard_name": "低密度脂蛋白胆固醇",
+        "topic": "definition",
+        "aliases": [
+          "ldl",
+          "ldl-c",
+          "低密度脂蛋白",
+          "低密度脂蛋白胆固醇",
+          "坏胆固醇",
+          "低密度胆固醇"
+        ],
+        "keywords": [
+          "释义"
+        ],
+        "audience": "成人血脂科普",
+        "required_facts": [],
+        "applicability": "用于指标释义。不能只根据一项化验数值判断是否患病。",
+        "section": "摘要",
+        "page": "2429"
+      },
+      {
+        "entry_key": "ldl-target-context",
+        "title": "LDL-C 目标如何确定",
+        "summary": "管理 LDL-C 时，临床会先评估动脉粥样硬化性心血管疾病的风险，再确定适合的目标。生活方式干预是管理的一部分。仅知道 LDL-C 数值，通常无法确定个人目标或用药方案。",
+        "category": "lipids",
+        "indicator_code": "ldl",
+        "standard_name": "低密度脂蛋白胆固醇",
+        "topic": "management",
+        "aliases": [],
+        "keywords": [
+          "目标",
+          "达标",
+          "管理"
+        ],
+        "audience": "成人基层血脂管理",
+        "required_facts": [
+          "adult"
+        ],
+        "applicability": "用于说明风险分层原则，具体目标需有对应人群与完整分层资料。",
+        "section": "摘要",
+        "page": "2429"
+      }
+    ]
+  },
+  {
+    "source_key": "china-lipids-management",
+    "title": "中国血脂管理指南（2023年）",
+    "publisher": "中国血脂管理指南修订联合专家委员会（《中华心血管病杂志》）",
+    "version": "2023 / 条目修订 1",
+    "published_on": "2023-03-24",
+    "url": "https://csc.cma.org.cn/attach/0/96b4e603cee74b7fb208b278aa92bd8b.pdf",
+    "rights": "中华医学会心血管病学分会公开提供 PDF。未核实允许全文再分发的开放许可。仅存独立表述的医学事实与定位，不打包原文。",
+    "chunks": [
+      {
+        "entry_key": "lipid-causes",
+        "title": "成人血脂异常的可能因素",
+        "summary": "血脂异常可能与遗传有关，也可能受饮食、代谢状况、其他疾病或某些药物影响。临床会按指标类型考虑不同因素，例如饮酒过量可影响甘油三酯，甲状腺功能减退也可能伴随血脂异常。单次结果不足以确定原因。",
+        "category": "lipids",
+        "indicator_code": null,
+        "standard_name": "成人血脂异常的可能因素",
+        "topic": "causes",
+        "aliases": [
+          "血脂异常",
+          "血脂偏高"
+        ],
+        "keywords": [
+          "原因",
+          "偏高",
+          "为什么"
+        ],
+        "audience": "成人血脂科普",
+        "required_facts": [],
+        "applicability": "解释可能因素。结合具体指标、既往结果及病史判断，不能据此归因或自行调整用药。",
+        "section": "六、血脂异常分类（一）血脂异常病因分类",
+        "page": "228–229"
+      },
+      {
+        "entry_key": "hdl-definition",
+        "title": "HDL-C 指标含义",
+        "summary": "HDL-C 测量高密度脂蛋白所携带的胆固醇，可间接了解血液中的高密度脂蛋白水平。HDL-C 通常与动脉粥样硬化性心血管疾病风险呈负相关。看个人结果时，应综合 LDL-C 等其他指标和个人风险。",
+        "category": "lipids",
+        "indicator_code": "hdl",
+        "standard_name": "高密度脂蛋白胆固醇",
+        "topic": "definition",
+        "aliases": ["hdl", "hdl-c", "好胆固醇", "高密度脂蛋白", "高密度脂蛋白胆固醇"],
+        "keywords": ["释义"],
+        "audience": "成人血脂科普",
+        "required_facts": [],
+        "applicability": "用于指标释义，群体相关性不能单独用作个人风险判断。",
+        "section": "三、血脂检测项目（四）HDL-C",
+        "page": "225"
+      },
+      {
+        "entry_key": "tg-definition",
+        "title": "甘油三酯与采血条件",
+        "summary": "TG 指甘油三酯，是血脂化验中的常规指标。餐后读数可能升高，同一人在不同时间测出的结果也会波动。比较两次结果时，先核对空腹状态和其他采血条件。",
+        "category": "lipids",
+        "indicator_code": "tg",
+        "standard_name": "甘油三酯",
+        "topic": "definition",
+        "aliases": ["tg", "甘油三酯", "三酰甘油"],
+        "keywords": ["空腹", "餐后", "采血"],
+        "audience": "成人血脂科普",
+        "required_facts": [],
+        "applicability": "用于理解结果的波动。具体复查安排结合个人数值、检测条件和医生意见。",
+        "section": "三、血脂检测项目（二）TG",
+        "page": "225"
+      }
+    ]
+  },
+  {
+    "source_key": "china-primary-hypertension-guide",
+    "title": "国家基层高血压防治管理指南2025版",
+    "publisher": "国家心血管病中心国家基本公共卫生服务项目基层高血压管理办公室、国家基层高血压管理专家委员会",
+    "version": "2025 / 条目修订 1",
+    "published_on": "2025-09-24",
+    "url": "https://cs.medjournals.cn/article/doi/full/10.3760/cma.j.cn112148-20250401-00234",
+    "rights": "期刊全文可公开查阅，未核实全文再分发许可。本条以独立措辞概述读数及测量场景，保留期刊链接。",
+    "chunks": [
+      {
+        "entry_key": "bp-readings",
+        "title": "收缩压和舒张压",
+        "summary": "成人血压的两个读数以 mmHg 表示。前一个是收缩压，后一个是舒张压，俗称高压和低压。解读时要区分家庭、诊室和动态监测，因为判断标准会随测量场景变化。遇到偏高读数应按规范复测，由医生结合多次结果评估。",
+        "category": "blood_pressure",
+        "indicator_code": null,
+        "standard_name": "收缩压和舒张压",
+        "topic": "definition",
+        "aliases": ["收缩压", "舒张压", "血压读数", "高压低压"],
+        "keywords": ["高压和低压", "血压两个数字"],
+        "audience": "成人血压科普",
+        "required_facts": ["adult"],
+        "applicability": "用于了解读数及测量场景，个人诊断和降压目标依据完整临床资料。",
+        "section": "高血压诊断与评估：诊断标准和诊断流程",
+        "page": null
+      }
+    ]
+  },
+  {
+    "source_key": "nhc-primary-hypertension",
+    "title": "基层医疗卫生机构高血压防治管理标准",
+    "publisher": "国家卫生健康委员会",
+    "version": "WS/T 872—2025 / 条目修订 1",
+    "published_on": "2025-09-19",
+    "url": "https://www.nhc.gov.cn/fzs/c100048/202509/2f3f7cce449145f8b361e70b3ed4ae9a/files/WS%20T%20872%E2%80%942025-20250930105429913.pdf",
+    "rights": "国家卫生健康委公开发布的推荐性卫生行业标准。未确认原件再分发许可，条目仅存独立表述的测量要点与原文链接。",
+    "chunks": [
+      {
+        "entry_key": "home-bp-measurement",
+        "title": "家庭血压怎么测",
+        "summary": "使用大小合适的上臂式电子血压计袖带。测前半小时避免吸烟及饮用茶或咖啡，先排空膀胱，再坐着安静休息至少 5 分钟。测量时上臂与心脏同高，保持安静。家庭监测可早晚各测两到三次，每次间隔约 1 分钟，记下每个读数。",
+        "category": "blood_pressure",
+        "indicator_code": null,
+        "standard_name": "家庭血压怎么测",
+        "topic": "measurement",
+        "aliases": [
+          "家庭血压",
+          "在家测血压",
+          "在家量血压",
+          "测血压",
+          "量血压",
+          "血压测量"
+        ],
+        "keywords": [
+          "早晚",
+          "姿势",
+          "袖带"
+        ],
+        "audience": "接受家庭血压监测的成人",
+        "required_facts": [
+          "adult"
+        ],
+        "applicability": "用于家庭测量操作，来源标准的范围为基层机构对成年高血压患者的管理。",
+        "section": "第 4.1.1 条设备配置、第 5 节血压测量",
+        "page": "1"
+      }
+    ]
+  }
+]

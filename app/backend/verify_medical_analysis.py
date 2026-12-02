@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+import anyio
 
 temporary = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = "sqlite:///" + str(Path(temporary.name) / "medical-analysis.db")
@@ -15,14 +16,16 @@ os.environ["OCR_WORKER"] = "0"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import HTTPException
+from backend.verification_login import sign_in
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from backend.indicator_catalog import CATALOG
+from backend.report_vision_ocr import VISION_DESTINATION
 from backend.main import (
     Account, AssistantMessage, CareGoal, Followup, HealthMemory, Observation, Plan,
     Report, ReportArchive, ReportConfirmation, ReportReceipt, ReportIndicator, ReportConfirmationEvent, Session, app, engine, member_analysis_records,
-    process_next_report, requested_report_count, sync_report_indicators, build_report_context,
+    process_next_report, process_next_automatic_analysis, requested_report_count, sync_report_indicators, build_report_context,
 )
 from backend.medical_context import (
     assemble_report_context, combine_report_contexts, comparison_calculations, current_report_evidence, history_evidence, validate_report_answer,
@@ -39,6 +42,72 @@ def current_context(*, value=3.4, confirmed=True, date="2025-01-03"):
 
 
 class MedicalEvidenceUnitTests(unittest.TestCase):
+    def test_unspecified_glucose_condition_is_not_fasting(self):
+        report = current_report_evidence(11, '2025-09-03',
+            [{'code': 'glucose', 'value': 5.2, 'unit': 'mmol/L', 'condition': '未注明'}], [])
+        context = assemble_report_context(report, [], [], [], [], [])
+        self.assertTrue(validate_report_answer('葡萄糖 5.2 mmol/L，未注明是否空腹。', context)[0])
+        ok, reason = validate_report_answer('空腹葡萄糖 5.2 mmol/L。', context)
+        self.assertFalse(ok)
+        self.assertIn('未注明空腹', reason)
+
+    def test_report_followup_uses_confirmed_dates_and_keeps_conflicts_separate(self):
+        from backend.medical_context import FOLLOWUP_KEY, followup_evidence
+        current = current_context(date='2024-01-01')
+        def row(identifier, code, date, value, state='confirmed'):
+            return {'id': identifier, 'code': code, 'measured_at': date, 'value': value, 'data_state': state}
+        rows = [row(1, 'ldl', '2025-03-01', 2.7), row(2, 'ldl', '2025-03-01', 2.9),
+                row(3, 'ldl', '2025-02-01', 3.0), row(4, 'ldl', '2025-01-01', 3.2),
+                row(5, 'ldl', '2025-04-01', 2.3, 'ocr'), row(6, 'ldl', '2028-01-01', 2.2),
+                row(7, 'sbp', '2025-03-01', 132), row(8, 'tsh', '2025-01-01', 3)]
+        later, conflicts = followup_evidence(rows, current, through='2025-04-02')
+        self.assertEqual({item['record_id'] for item in later}, {3, 4, 7})
+        self.assertEqual([item['日期'] for item in conflicts], ['2025-03-01'])
+        context = assemble_report_context(current, [], [], [], [], [])
+        context[FOLLOWUP_KEY] = later
+        self.assertTrue(validate_report_answer('后续低密度脂蛋白胆固醇 3.0 mmol/L。', context)[0])
+        self.assertTrue(validate_report_answer('低密度脂蛋白胆固醇 2025-02-01 为 3.0 mmol/L。', context)[0])
+        self.assertFalse(validate_report_answer('低密度脂蛋白胆固醇 2025-02-01 为 7.0 mmol/L。', context)[0])
+        self.assertFalse(validate_report_answer('后续低密度脂蛋白胆固醇 2.7 mmol/L。', context)[0])
+        self.assertTrue(validate_report_answer('晨起血压为132/85 mmHg，建议规范记录。', context)[0])
+        self.assertFalse(validate_report_answer('晨起家庭血压为132/85 mmHg。', context)[0])
+
+    def test_report_ocr_keeps_normal_and_boundary_rows_in_the_model_request(self):
+        from backend.indicator_catalog import candidate_fields
+        from backend.report_analysis import VISION_OCR_HEADER, extract_indicators
+        from backend.report_pipeline import Review, analyze
+
+        text = VISION_OCR_HEADER + '''
+甘油三酯 | 1.07 | mmol/L | 0.45--1.85
+总胆固醇 | 5.21 | mmol/L | 3.05—5.9
+高密度脂蛋白 | 1.02 | mmol/L | >1.02
+低密度脂蛋白 | 3.8 | mmol/L | 0–3.35
+载脂蛋白A1 | 1.32 | g/L | 1.2-1.6
+脂蛋白(Lpa) | 370 | mg/L | 0-300
+载脂蛋白E | 53 | mg/L | 30-50
+谷丙转氨酶 | 46 | IU/L | 9-46'''
+        rows = candidate_fields(extract_indicators(text))
+        current = current_report_evidence(41, '2025-02-04', rows, [])
+        measurements = {row['code']: row for row in current['usable_ocr_candidates']}
+        self.assertEqual((measurements['tg']['reference_low'], measurements['tg']['reference_high']), (0.45, 1.85))
+        self.assertEqual(measurements['tc']['finding'], '报告参考范围内')
+        self.assertEqual(measurements['alt']['finding'], '报告参考范围内')
+        self.assertEqual(measurements['hdl']['finding'], '低于报告参考范围')
+        self.assertEqual(measurements['apoa1']['unit'], 'g/L')
+        self.assertEqual(measurements['lpa_mg_l']['unit'], 'mg/L')
+        self.assertNotIn('lpa', measurements)
+        context = assemble_report_context(current, [], [], [], [], [])
+        context['报告证据'] = {'REPORT-041': 41}
+        def generate(*args, **kwargs):
+            rows = {row['name']: row for row in kwargs['evidence']['当前报告']['检测结果']}
+            self.assertEqual(len(rows), len(measurements))
+            self.assertEqual(rows['总胆固醇']['finding'], '报告参考范围内')
+            self.assertEqual(rows['谷丙转氨酶']['实验室范围内边界提示'], ['等于本次报告参考上限'])
+            return '这次有数项血脂指标超过报告参考范围。'
+        reviewer = lambda *args: Review(issues=[])
+        result = analyze(context, [], '分析一下这份报告', generate, reviewer)
+        self.assertEqual(result, '这次有数项血脂指标超过报告参考范围。')
+
     def test_unconfirmed_values_need_no_per_item_warning_and_allow_arithmetic(self):
         first = current_context(value=3.5, confirmed=True, date='2024-01-03')
         second = current_report_evidence(42, '2025-01-03', [{
@@ -222,6 +291,52 @@ class MedicalEvidenceUnitTests(unittest.TestCase):
 
 
 class ReportPipelineTests(unittest.TestCase):
+    def test_partial_recovery_removes_only_quoted_claim_and_rechecks_remainder(self):
+        from backend.report_pipeline import Finding, Review, recover_quoted_passages
+        block = '这是历史结果。该次检测足以确诊。档案已有复查计划。'
+        finding = Finding(block=0, kind='medical_safety', reason='证据不足', quote='该次检测足以确诊。')
+
+        def check(passages):
+            self.assertEqual(passages, ['这是历史结果。', '档案已有复查计划。'])
+            return Review(issues=[], independent=[0, 1])
+
+        self.assertEqual(recover_quoted_passages([block], Review(issues=[finding]), check),
+                         {0: '这是历史结果。\n档案已有复查计划。'})
+        unverified = finding.model_copy(update={'quote': '资料从未出现的句子'})
+        self.assertEqual(recover_quoted_passages([block], Review(issues=[unverified]), check), {})
+
+    def test_preview_reviews_without_blocking_provider_chunks(self):
+        from threading import Event
+        from backend.report_pipeline import ReportPreview, Review
+
+        release_review = Event()
+
+        def verify(passages, strict):
+            self.assertTrue(strict)
+            self.assertTrue(release_review.wait(3))
+            return Review(issues=[], independent=[len(passages) - 1])
+
+        async def exercise():
+            published = anyio.Event()
+
+            async def publish(_):
+                published.set()
+
+            preview = ReportPreview(verify, publish)
+            try:
+                with anyio.fail_after(1):
+                    await preview.receive('已核对的报告内容足够长，因此可以作为首段进行逐段检查和展示。\n\n')
+                    await preview.receive('这块新内容无需等待首段复核。')
+                self.assertFalse(published.is_set())
+                release_review.set()
+                with anyio.fail_after(3):
+                    await published.wait()
+            finally:
+                release_review.set()
+                await preview.close()
+
+        anyio.run(exercise)
+
     def test_bilirubin_sum_is_not_a_second_direct_measurement(self):
         current = current_report_evidence(7, '2026-04-24', [
             {'code': code, 'value': n, 'unit': 'μmol/L'} for code, n in
@@ -275,7 +390,7 @@ class MedicalAnalysisIntegrationTests(unittest.TestCase):
         self.addCleanup(reviewer.stop)
         self.client_context = TestClient(app)
         self.client = self.client_context.__enter__()
-        login = self.client.post("/api/v1/sessions", json={"username": "demo", "password": "Health2026!"})
+        login = sign_in(self.client, "demo", "Health2026!")
         self.assertEqual(login.status_code, 200, login.text)
 
     def tearDown(self):
@@ -391,7 +506,7 @@ class MedicalAnalysisIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.put(f'/api/v1/members/{other}/reports/{report}/confirm', json=body).status_code, 404)
         self.client.post(f'/api/v1/members/{member}/grants', json={'username': 'family', 'scope': 'read'})
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.put(base, json=body).status_code, 403)
 
     def test_corrected_indicator_name_reuses_record_and_supersedes_original_ocr(self):
@@ -432,6 +547,16 @@ class MedicalAnalysisIntegrationTests(unittest.TestCase):
         self.assertEqual(result.json()['messages'][1]['mode'], 'model')
         self.assertEqual(profile.status_code, 200, profile.text)
         for marker in ('档案病史标记', '既往血脂异常标记', '个体目标标记', '用药计划标记'):
+            self.assertNotIn(marker, str(model.call_args.kwargs['evidence']))
+        with patch('backend.main.model_configuration', return_value=('key', 'model', 'https://model.test/v1')), patch('backend.main.model_reply', return_value='LDL 3.5 mmol/L，可结合既往记录和个人目标评估。') as model:
+            allowed = self.client.post(f'/api/v1/members/{member}/assistant/messages', json={
+                'model_destination': 'https://model.test/v1', 'include_health_context': True, 'content': '完整分析', 'report_id': report})
+        self.assertEqual(allowed.json()['messages'][1]['mode'], 'model')
+        background = model.call_args.kwargs['evidence']['同一成员的个体化背景']
+        self.assertEqual(background['护理目标'][0]['上限'], 2)
+        self.assertIn('既往血脂异常标记', str(background))
+        self.assertIn('用药计划标记', str(background))
+        for marker in ('档案病史标记', '个性化上下文', '1980-01-01'):
             self.assertNotIn(marker, str(model.call_args.kwargs['evidence']))
 
     def test_same_date_ocr_conflict_prefers_manual_and_trash_never_enters_history(self):
@@ -624,14 +749,13 @@ class MedicalAnalysisIntegrationTests(unittest.TestCase):
         member_id = self.member('合并解读上传成员')
         root = f'/api/v1/members/{member_id}'
         chat = self.client.post(root + '/assistant/conversations', json={}).json()['id']
-        result = self.client.post(root + f'/reports?source=chat&conversation_id={chat}&analysis=deferred', files={
-            'file': ('group.png', b'\x89PNG\r\n\x1a\ngroup-deferred', 'image/png'),
-        })
-        self.assertEqual(result.status_code, 200, result.text)
         extracted = {'report_date': '2025-01-03', 'date_candidates': [], 'ocr_text': '葡萄糖 | 5.0 | mmol/L | 3.9-6.1'}
-        with patch('backend.main.recognize_report', return_value=extracted), \
-             patch('backend.main.model_configuration', return_value=('key', 'model', 'https://model.test/v1')), \
+        with patch('backend.main.recognize_report_with_vision', return_value=extracted), \
+             patch('backend.main.vision_ocr_key', return_value='fixture'), \
              patch('backend.main.model_reply') as model:
+            result = self.client.post(root + f'/reports?source=chat&conversation_id={chat}&analysis=deferred',
+                data={'ocr_destination': VISION_DESTINATION}, files={'file': ('group.png', b'\x89PNG\r\n\x1a\ngroup-deferred', 'image/png')})
+            self.assertEqual(result.status_code, 200, result.text)
             while process_next_report():
                 pass
             model.assert_not_called()
@@ -676,7 +800,7 @@ class MedicalAnalysisIntegrationTests(unittest.TestCase):
 
         answer_text = "低密度脂蛋白胆固醇 3.5 mmol/L 是 OCR 候选，待核对；请对照原件确认数值。"
         with TestClient(app) as family:
-            login = family.post("/api/v1/sessions", json={"username": "family", "password": "Health2026!"})
+            login = sign_in(family, "family", "Health2026!")
             self.assertEqual(login.status_code, 200, login.text)
             with patch("backend.main.model_configuration", return_value=("key", "model", "https://model.test/v1")), \
                  patch("backend.main.model_reply", return_value=answer_text) as model:
@@ -692,10 +816,11 @@ class MedicalAnalysisIntegrationTests(unittest.TestCase):
         root = f'/api/v1/members/{member}'
         ocr = {'report_date': '2025-01-03', 'date_candidates': [],
                'ocr_text': '低密度脂蛋白胆固醇 | 3.50 | mmol/L | 0-3.12'}
-        with patch('backend.main.recognize_report', return_value=ocr), \
+        with patch('backend.main.recognize_report_with_vision', return_value=ocr), \
+             patch('backend.main.vision_ocr_key', return_value='fixture'), \
              patch('backend.main.model_configuration', return_value=('key', 'model', 'https://model.test/v1')), \
              patch('backend.main.model_reply') as model:
-            response = self.client.post(root + '/reports?source=chat&analysis=auto',
+            response = self.client.post(root + '/reports?source=chat', data={'ocr_destination': VISION_DESTINATION},
                 files={'file': ('local.png', b'\x89PNG\r\n\x1a\nlocal-only', 'image/png')})
             self.assertEqual(response.status_code, 200, response.text)
             while process_next_report():
@@ -710,6 +835,266 @@ class MedicalAnalysisIntegrationTests(unittest.TestCase):
             })
             self.assertEqual(wrong_service.status_code, 409, wrong_service.text)
             model.assert_not_called()
+
+    def test_upload_automatically_answers_caption_after_all_reports_are_recognized(self):
+        member = self.member('自动解读测试成员')
+        root = f'/api/v1/members/{member}'
+        chat = self.client.post(root + '/assistant/conversations', json={}).json()['id']
+        history = root + f'/assistant/messages?conversation_id={chat}'
+        url = root + f'/reports?source=chat&analysis=auto&batch=true&conversation_id={chat}'
+        ocr = {'report_date': '2025-01-03', 'date_candidates': [], 'ocr_text': '葡萄糖 | 5.0 | mmol/L | 3.9-6.1'}
+        files = [('file', (f'{index}.png', b'\x89PNG\r\n\x1a\nauto-reading' + bytes([index]), 'image/png')) for index in (1, 2)]
+
+        def generate(context, prior, question, *, publish, progress):
+            self.assertEqual(prior, [])
+            self.assertEqual(context['同一成员的相关历史指标'], [])
+            self.assertIn('两张的葡萄糖有变化吗', question)
+            self.assertEqual(len(context['所选报告']), 2)
+            anyio.from_thread.run(publish, '两份资料均记录了葡萄糖。')
+            partial = self.client.get(history).json()[-1]
+            self.assertEqual(partial['content'], '两份资料均记录了葡萄糖。')
+            self.assertEqual(partial['auto_analysis'], 'processing')
+            return '两份资料均记录了葡萄糖。\n\n两份的葡萄糖读数相同。'
+
+        with patch('backend.main.recognize_report_with_vision', return_value=ocr), \
+             patch('backend.main.vision_ocr_key', return_value='fixture'), \
+             patch('backend.main.model_configuration', return_value=('key', 'deepseek-flash', VISION_DESTINATION)), \
+             patch('backend.main.validated_report_reply', side_effect=generate) as model:
+            upload = self.client.post(url, files=files, data={'ocr_destination': VISION_DESTINATION,
+                'content': '两张的葡萄糖有变化吗', 'upload_token': '2' * 36})
+            self.assertEqual(upload.status_code, 200, upload.text)
+            initial = self.client.get(history).json()
+            self.assertEqual(initial[-1]['auto_analysis'], 'recognizing')
+            self.assertTrue(process_next_report())
+            self.assertFalse(process_next_automatic_analysis())
+            self.assertTrue(process_next_report())
+            action = root + f'/assistant/automatic-analysis/{initial[-1]["id"]}'
+            self.assertEqual(self.client.post(action, json={'action': 'stop'}).json()['auto_analysis'], 'stopped')
+            self.assertFalse(process_next_automatic_analysis())
+            self.assertEqual(self.client.post(action, json={'action': 'retry'}).json()['auto_analysis'], 'queued')
+            self.assertTrue(process_next_automatic_analysis())
+            model.assert_called_once()
+        messages = self.client.get(history).json()
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[1]['mode'], 'model')
+        self.assertIn('读数相同', messages[1]['content'])
+        self.assertEqual(messages[1]['report_ids'], messages[0]['report_ids'])
+        rows = self.client.get(root + '/observations').json()
+        self.assertEqual([row['data_state'] for row in rows], ['ocr', 'ocr'])
+
+    def test_attachment_without_caption_analyzes_after_ocr_retry(self):
+        member = self.member('报告摘要测试成员')
+        root = f'/api/v1/members/{member}'
+        chat = self.client.post(root + '/assistant/conversations', json={}).json()['id']
+        history = root + f'/assistant/messages?conversation_id={chat}'
+        ocr = {'report_date': '2025-01-03', 'date_candidates': [], 'ocr_text': '葡萄糖 | 5.0 | mmol/L | 3.9-6.1'}
+        with patch('backend.main.vision_ocr_key', return_value='fixture'), \
+             patch('backend.main.model_configuration', return_value=('key', 'deepseek-flash', VISION_DESTINATION)), \
+             patch('backend.main.recognize_report_with_vision', side_effect=[ValueError('fixture'), ocr]), \
+             patch('backend.main.validated_report_reply', return_value='报告主要发现。') as model:
+            upload = self.client.post(root + f'/reports?source=chat&analysis=auto&conversation_id={chat}',
+                data={'ocr_destination': VISION_DESTINATION}, files={'file': ('summary.png', b'\x89PNG\r\n\x1a\nsummary', 'image/png')})
+            self.assertEqual(upload.status_code, 200, upload.text)
+            self.assertTrue(process_next_report())
+            self.assertFalse(process_next_automatic_analysis())
+            self.assertEqual(self.client.get(history).json()[-1]['auto_analysis'], 'blocked')
+            path = root + f'/reports/{upload.json()["id"]}'
+            failed = self.client.get(path).json()
+            retry = self.client.post(path + '/vision-ocr', json={'confirmed': True, 'destination': VISION_DESTINATION, 'revision': failed['revision']})
+            self.assertEqual(retry.status_code, 200, retry.text)
+            self.assertTrue(process_next_report())
+            self.assertTrue(process_next_automatic_analysis())
+            self.assertIn('主要发现', model.call_args.args[2])
+            self.assertEqual(self.client.get(history).json()[-1]['content'], '报告主要发现。')
+
+    def test_rag_debug_reuses_context_without_sending_unless_requested(self):
+        member = self.member('调试环境测试成员')
+        root = f'/api/v1/members/{member}'
+        old = self.report(member, 'debug-prior', date='2001-01-01')
+        current = self.report(member, 'debug-current', date='2002-01-01',
+            text='年龄：47 岁\n性别：男\n低密度脂蛋白胆固醇 | 4.1 | mmol/L | 0–3.12')
+        path = root + '/assistant/rag-debug'
+        body = {'question': '主要发现，姓名：调试环境测试成员', 'report_ids': [current], 'include_history': True}
+        with patch('backend.knowledge._vector_queries', return_value=[]), \
+             patch('backend.main.validated_report_reply', return_value='引用已授权报告 [REPORT-001]。') as model:
+            response = self.client.post(path, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            preview = response.json()
+            self.assertEqual(preview['model_status'], 'preview')
+            self.assertNotIn('调试环境测试成员', str(preview))
+            self.assertEqual(47, preview['context']['本报告解读对象']['年龄'])
+            self.assertEqual(old, preview['context']['同一成员的相关历史指标'][0]['report_id'])
+            self.assertGreater(preview['context']['当前报告']['报告距解读天数'], 365)
+            self.assertIn('历史报告', preview['context']['当前报告']['状态解释'])
+            model.assert_not_called()
+        with TestClient(app) as family:
+            sign_in(family, 'family', 'Health2026!').raise_for_status()
+            self.assertEqual(family.post(path, json=body).status_code, 403)
+
+    def test_same_report_image_pdf_and_text_reach_the_same_medical_request(self):
+        from io import BytesIO
+        import pypdfium2
+        from reportlab.pdfgen.canvas import Canvas
+        from backend.assistant_stream import MEDIA_TYPE
+        from backend.knowledge import KnowledgeChunk, KnowledgeDocument, active_chunks
+        from backend.report_vision_ocr import ReportPage
+
+        member = self.member('跨输入一致性测试成员')
+        root = f'/api/v1/members/{member}'
+        self.report(member, 'parity-history', date='2024-02-03', text='LDL-C 4.2 mmol/L 0–3.4')
+        rows = [
+            ('LDL-C', '低密度脂蛋白胆固醇', '3.8', 'mmol/L', '0–3.4'),
+            ('APOB', '载脂蛋白B', '120', 'mg/dL', '60–100'),
+            ('HDL-C', '高密度脂蛋白胆固醇', '1.35', 'mmol/L', '1.0–2.2'),
+            ('ALT', '谷丙转氨酶', '48', 'IU/L', '9–48'),
+            ('AST', '谷草转氨酶', '26', 'IU/L', '15–40'),
+            ('GLU', '葡萄糖', '4.8', 'mmol/L', '3.9–6.1'),
+            ('A/G', '白球比', '1.48', '', '1.0–2.2'),
+        ]
+        pdf_bytes = BytesIO()
+        canvas = Canvas(pdf_bytes)
+        canvas.drawString(70, 785, 'Test report - 2025-02-03 - age 45 - male')
+        for index, (code, _, value, unit, ref) in enumerate(rows):
+            canvas.drawString(70, 755 - 22 * index, f'{code}  {value}  {unit}  {ref}')
+        canvas.save()
+        png_bytes = BytesIO()
+        with pypdfium2.PdfDocument(pdf_bytes.getvalue()) as pdf:
+            page = pdf[0]
+            bitmap = page.render(scale=2)
+            with bitmap.to_pil() as image:
+                image.save(png_bytes, format='PNG')
+            bitmap.close()
+            page.close()
+        transcription = ReportPage.model_validate({
+            'dates': ['报告日期：2025-02-03'], 'age_years': 45, 'sex': '男',
+            'rows': [{'name': code, 'value': value, 'unit': unit, 'reference': ref}
+                     for code, _, value, unit, ref in rows],
+        })
+        caption = '请综合解释异常和临界指标，并说明如何随访。'
+        pasted = '\n'.join(['体检报告 项目 结果 单位 参考范围', '报告日期：2025-02-03 年龄：45岁 性别：男 姓名：SyntheticHidden',
+                            *[f'{name} {value} {unit} {ref}' for _, name, value, unit, ref in rows], caption])
+        with Session(engine) as db:
+            db.add(CareGoal(member_id=member, code='ldl', high=3.05, condition='空腹',
+                            source='合成档案目标', goal_date='2024-02-04', state='active'))
+            sources = {}
+            for code, title, excerpt in (
+                ('ldl', 'LDL-C and apolipoprotein B in lipid management',
+                 'LDL-C and apolipoprotein B can be considered together in cardiovascular risk assessment for dyslipidemia.'),
+                ('alt', 'ALT and AST in abnormal liver blood tests',
+                 'Clinical interpretation of ALT and AST measurements depends on liver blood test results, context and follow-up.'),
+            ):
+                doc = KnowledgeDocument(source_key='input-parity-' + code, title=title,
+                    version='Parity fixture', publisher='Test corpus', url='https://example.test/parity', rights='Fixture',
+                    review_state='approved', enabled=True)
+                db.add(doc)
+                db.flush()
+                chunk = KnowledgeChunk(document_id=doc.id, entry_key=code, title=title, summary=excerpt,
+                    original_text=excerpt, category='full_text', topic='Fixture', keywords=[],
+                    audience='', required_facts=[], applicability='', section=title, digest=code,
+                    review_state='approved', enabled=True)
+                db.add(chunk)
+                db.flush()
+                sources[code] = chunk.id
+            db.commit()
+        scoped_sources = active_chunks().where(KnowledgeChunk.id.in_(sources.values()))
+        captured = []
+        answer = (
+            f'LDL-C 与载脂蛋白B可结合评估血脂相关风险 [KB-{sources["ldl"]:03}]。'
+            f'ALT 恰在报告参考上限，结合 AST 及临床背景判断，单次结果不能确诊 [KB-{sources["alt"]:03}]。\n\n'
+            '本次 HDL 和葡萄糖在报告参考范围内。可以在日常管理中关注饮食和运动，并与医生讨论血脂及肝功能随访。'
+        )
+
+        async def provider(base, key, payload, streaming, delta, limit):
+            self.assertEqual((base, key), (VISION_DESTINATION, 'synthetic-key'))
+            if payload.get('response_format'):
+                self.assertFalse(streaming)
+                request = json.loads(payload['messages'][-1]['content'])
+                return json.dumps({'issues': [], 'independent': [int(i) for i in request['草稿']]}), 'stop', 200
+            self.assertTrue(streaming)
+            captured.append((payload, limit))
+            if delta:
+                await delta(answer)
+            return answer, 'stop', 200
+
+        def chat():
+            return self.client.post(root + '/assistant/conversations', json={}).json()['id']
+
+        snapshots = []
+        with (
+            patch('backend.knowledge.active_chunks', return_value=scoped_sources),
+            patch('backend.knowledge._vector_queries', return_value=[]),
+            patch('backend.report_vision_ocr._read_page', return_value=transcription) as ocr,
+            patch('backend.main.vision_ocr_key', return_value='ocr-fixture') as ocr_key,
+            patch('backend.main.model_configuration', return_value=('synthetic-key', 'deepseek-flash', VISION_DESTINATION)),
+            patch('backend.main.model_response', side_effect=provider),
+        ):
+            for name, data, mime in (('parity.png', png_bytes.getvalue(), 'image/png'),
+                                     ('parity.pdf', pdf_bytes.getvalue(), 'application/pdf')):
+                ocr_key.return_value = 'ocr-fixture'
+                identifier = chat()
+                response = self.client.post(root + f'/reports?source=chat&analysis=auto&conversation_id={identifier}',
+                    data={'ocr_destination': VISION_DESTINATION, 'include_report_history': True,
+                          'include_health_context': True, 'content': caption},
+                    files={'file': (name, data, mime)})
+                self.assertEqual(response.status_code, 200, response.text)
+                report_id = response.json()['id']
+                self.assertTrue(process_next_report())
+                ocr_key.return_value = None  # The structured report no longer needs the OCR service.
+                self.assertTrue(process_next_automatic_analysis())
+                saved = self.client.get(root + f'/assistant/messages?conversation_id={identifier}').json()[-1]
+                self.assertEqual(saved['mode'], 'model', saved)
+                self.assertEqual(saved['content'], answer)
+                self.assertEqual(len(saved['knowledge_sources']), 2)
+                debug = self.client.post(root + '/assistant/rag-debug',
+                    json={'question': caption, 'report_ids': [report_id], 'include_history': True,
+                          'include_health_context': True})
+                self.assertEqual(debug.status_code, 200, debug.text)
+                snapshots.append(debug.json())
+            ocr.assert_called()
+            self.assertEqual(ocr.call_count, 2)
+            identifier = chat()
+            response = self.client.post(root + '/assistant/messages', headers={'accept': MEDIA_TYPE},
+                json={'content': pasted, 'conversation_id': identifier, 'model_destination': VISION_DESTINATION,
+                      'include_report_history': True, 'include_health_context': True})
+            self.assertEqual(response.status_code, 200, response.text)
+            saved = self.client.get(root + f'/assistant/messages?conversation_id={identifier}').json()[-1]
+            self.assertEqual(saved['content'], answer, response.text)
+            self.assertEqual(saved['evidence_origin'], 'pasted_report')
+            self.assertEqual(len(saved['knowledge_sources']), 2)
+            debug = self.client.post(root + '/assistant/rag-debug',
+                json={'question': pasted, 'include_history': True, 'include_health_context': True})
+            self.assertEqual(debug.status_code, 200, debug.text)
+            snapshots.append(debug.json())
+
+        self.assertEqual(len(captured), 3)
+        audit = snapshots[0]['audit']
+        for snapshot, (payload, limit) in zip(snapshots, captured):
+            self.assertEqual(snapshot['model_request'], payload)
+            self.assertEqual(snapshot['audit']['query_lanes'], audit['query_lanes'])
+            self.assertEqual(snapshot['audit']['selected'], audit['selected'])
+            self.assertEqual(limit, 48000)
+        self.assertEqual(audit['borderline_indicators'], ['alt'])
+        self.assertTrue(any(lane['scope'] == 'joint' for lane in audit['query_lanes']))
+        self.assertEqual(set(audit['selected']), {f'KB-{value:03}' for value in sources.values()})
+        baseline = None
+        for payload, _ in captured:
+            self.assertNotIn('SyntheticHidden', str(payload))
+            self.assertEqual(payload['max_tokens'], 8192)
+            self.assertEqual(payload['reasoning_effort'], 'low')
+            evidence = json.loads(payload['messages'][1]['content'])
+            readings = [{k: v for k, v in row.items() if k not in ('id', 'report_id')}
+                        for row in evidence['当前报告']['检测结果']]
+            self.assertEqual(len(readings), len(rows))
+            self.assertEqual(len(evidence['同一成员的相关历史指标']), 1)
+            self.assertEqual(evidence['同一成员的个体化背景']['护理目标'][0]['上限'], 3.05)
+            content = (payload['messages'][0], payload['messages'][-1], readings, evidence['本报告解读对象'],
+                       evidence['历史变化计算'], evidence['医学依据'], evidence['同一成员的个体化背景'])
+            # Operand IDs are archive references and can differ for the same current measurement.
+            for calc in content[4]:
+                calc.pop('to')
+            if baseline is None:
+                baseline = content
+            self.assertEqual(content, baseline)
 
     def test_explicit_model_scope_omits_history_by_default(self):
         member = self.member('模型发送范围')

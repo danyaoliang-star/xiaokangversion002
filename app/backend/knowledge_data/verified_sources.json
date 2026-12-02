@@ -1,0 +1,26 @@
+[
+  {
+    "source_key": "frontiers-chinese-lipid-management",
+    "version": "2023 / DOI 10.3389/fphar.2023.1190934",
+    "source_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC10498001/",
+    "rights_url": "https://www.frontiersin.org/journals/pharmacology/articles/10.3389/fphar.2023.1190934/full"
+  },
+  {
+    "source_key": "who-hypertension-pharmacological",
+    "version": "2022 Chinese translation / ISBN 978-92-4-006114-9",
+    "source_url": "https://www.who.int/china/zh/publications-detail/9789240033986",
+    "rights_url": "https://iris.who.int/bitstream/handle/10665/364488/9789240061149-chi.pdf"
+  },
+  {
+    "source_key": "openbook-anatomy-physiology",
+    "version": "Open Book Project / CC BY 4.0 / source b0058a743b",
+    "source_url": "https://open-book-project.github.io/textbooks/science-textbooks/anatomy_physiology_2e/index.html",
+    "rights_url": "https://open-book-project.github.io/about.html"
+  },
+  {
+    "source_key": "bsg-suspected-liver-disease",
+    "version": "2026 / DOI 10.1136/gutjnl-2026-339875",
+    "source_url": "https://www.bsg.org.uk/BSG/media/BSG-Media/PDFs/gutjnl-2026-339875.pdf",
+    "rights_url": "https://www.bsg.org.uk/BSG/media/BSG-Media/PDFs/gutjnl-2026-339875.pdf#page=1"
+  }
+]

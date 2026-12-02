@@ -52,12 +52,20 @@
 .folder-delete { position:absolute; top:9px; right:9px; padding:8px; border-radius:10px; background:#fffffff2; color:#a34335; border:1px solid #eddcd8; box-shadow:0 2px 8px #25204d12 }
 .folder-trash-toggle { display:block; margin:0 0 16px auto }
 .folder-trash { padding:18px; background:white; border-radius:16px; margin-bottom:20px }
-.folder-trash article { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 0; border-top:1px solid #e5e4f6 }
+.folder-trash-header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px }
+.folder-trash-header h3 { margin:0 }
+.folder-trash article { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:14px 0; border-top:1px solid #e5e4f6 }
 .folder-trash article div { min-width:0; overflow-wrap:anywhere }
-.folder-trash article p { margin:6px 0 0; font-size:12px; color:#7b7893 }
+.folder-trash-details { flex:1 1 140px }
+.folder-trash article p { margin:6px 0 0; font-size:12px; color:#5f5b76 }
+.folder-trash-actions { display:flex; gap:7px; flex-wrap:wrap }
+.folder-trash-actions button { min-height:40px; padding:7px 10px; font-size:12px }
+.folder-trash-purge { background:#fff5f2; color:#96352e; border:1px solid #efd3ce }
 .folder-delete-detail { margin:15px 0; width:100%; border:1px solid #eddcd8; background:#fff5f2; color:#a34335 }
 .report-delete-backdrop { z-index:50 }
 .report-delete-confirm { max-width:420px }
+dialog.report-delete-confirm { border:0 }
+dialog.report-delete-confirm::backdrop { background:#1e2d4066; backdrop-filter:blur(3px) }
 .folder-delete-confirm-button { background:#a34335; color:white }
 .folder-report {
   display: block;

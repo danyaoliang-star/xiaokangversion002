@@ -23,6 +23,9 @@ class HealthStore(application: Application) : AndroidViewModel(application) {
     var epoch by mutableIntStateOf(0); private set
     var busy by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null)
+    var loginChallenge by mutableStateOf<JSONObject?>(null); private set
+    var challengeLoading by mutableStateOf(false); private set
+    var challengeError by mutableStateOf<String?>(null); private set
     val member: JSONObject get() = members.firstOrNull { it.i("id") == memberId } ?: JSONObject()
     val base: String get() = "/members/$memberId"
     val codes: List<String> get() = catalog.keys().asSequence().sorted().toList()
@@ -45,21 +48,55 @@ class HealthStore(application: Application) : AndroidViewModel(application) {
         if (people.none { it.i("id") == memberId }) memberId = people.firstOrNull()?.i("id") ?: 0
         if (changed) epoch++
     }
-    fun login(username: String, password: String) {
-        if (busy) return
+    fun changeLoginServer(address: String) {
+        server = address
+        loginChallenge = null
+        challengeError = null
+    }
+    fun loadLoginChallenge() {
+        if (busy || challengeLoading) return
+        val input = server
+        challengeLoading = true
+        loginChallenge = null
+        challengeError = null
+        viewModelScope.launch {
+            var client: ApiClient? = null
+            try {
+                client = ApiClient(ServerAddress.parse(input, BuildConfig.DEBUG))
+                val challenge = client.request("/login-challenges", "POST") as JSONObject
+                if (server == input) loginChallenge = challenge
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (server == input) challengeError = e.message ?: "验证码加载失败，请重试"
+            } finally {
+                client?.close()
+                challengeLoading = false
+            }
+        }
+    }
+    fun login(username: String, password: String, captchaCode: String) {
+        val challenge = loginChallenge ?: return
+        if (busy || challengeLoading) return
         busy = true; error = null
+        loginChallenge = null
         viewModelScope.launch {
             var client: ApiClient? = null
             try {
                 val address = ServerAddress.parse(server, BuildConfig.DEBUG)
                 client = ApiClient(address)
-                val user = client.request("/sessions", "POST", obj("username" to username, "password" to password)) as JSONObject
+                val user = client.request("/sessions", "POST", obj("username" to username, "password" to password,
+                    "captcha_id" to challenge.s("id"), "captcha_code" to captchaCode)) as JSONObject
                 val people = client.request("/members").rows()
                 val dictionary = client.request("/catalog") as JSONObject
                 api?.close(); api = client; account = user; members = people; catalog = dictionary
                 memberId = (people.firstOrNull { it.s("relation") == "本人" } ?: people.firstOrNull())?.i("id") ?: 0
                 epoch++; server = address; prefs.edit().putString("server", address).apply()
-            } catch (e: Exception) { client?.close(); fail(e) } finally { busy = false }
+            } catch (e: Exception) {
+                client?.close()
+                if (e is ApiError && e.status == 401) error = "账号或密码错误，请核对后重试。" else fail(e)
+            } finally { busy = false }
+            if (account == null) loadLoginChallenge()
         }
     }
     fun logout() {

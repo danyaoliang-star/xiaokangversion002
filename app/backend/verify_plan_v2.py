@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import verify  # Isolated database configuration
 import httpx
+from backend.verification_login import sign_in
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
 
@@ -18,7 +19,7 @@ class PlanV2Tests(unittest.TestCase):
     def setUp(self):
         self.context = TestClient(app)
         self.client = self.context.__enter__()
-        self.client.post("/api/v1/sessions", json={"username": "demo", "password": "Health2026!"})
+        sign_in(self.client, "demo", "Health2026!")
         self.member = self.create_member()
         self.root = f"/api/v1/members/{self.member}"
         self.clock = patch("backend.main.weekly_today", return_value=date(2026, 11, 25))
@@ -138,7 +139,7 @@ class PlanV2Tests(unittest.TestCase):
         self.assertEqual(self.client.post(path.replace(self.root, f"/api/v1/members/{other}"),
                                           json=payload).status_code, 404)
         with TestClient(app) as family:
-            family.post("/api/v1/sessions", json={"username": "family", "password": "Health2026!"})
+            sign_in(family, "family", "Health2026!")
             self.client.post(self.root + "/grants", json={"username": "family", "scope": "supervise"})
             self.assertEqual(family.post(path, json=payload).status_code, 403)
 

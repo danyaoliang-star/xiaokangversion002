@@ -11,6 +11,13 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).on('error', () => res.end()).pipe(res);
 });
 const longAnswer = '# 指标趋势\n\n**指标趋势**\n\n' + Array.from({ length: 30 }, (_, i) => `第${i + 1}段中文说明，长文本自动换行。`).join('\n\n') + '\n\n- 第一项\n- 第二项\n\n1. 核对记录\n2. 查看日期\n\n<script>window.injected=true</script>\n[危险链接](javascript:alert(1))';
+const cholesterolSource = {
+  id: 'KB-001', title: '低密度脂蛋白胆固醇（LDL-C）', summary: '公开知识摘要',
+  excerpt: '示例指南的原文片段', excerpt_kind: 'original',
+  document: '中国血脂管理指南（基层版2024年）', publisher: '中国血脂管理指南修订联合专家委员会',
+  url: 'https://www.chinagp.net/CN/Y2024/V27/I20/2429',
+  section: '摘要', audience: '查看成人血脂化验的读者', version: '2024', published_year: 2024, printed_page: '2429',
+};
 (async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
@@ -27,7 +34,10 @@ const longAnswer = '# 指标趋势\n\n**指标趋势**\n\n' + Array.from({ lengt
       else if (p.endsWith('/members')) data = [1, 2].map(id => ({ id, name: id === 1 ? '爸爸' : '妈妈', relation: id === 1 ? '父亲' : '母亲', scopes: ['read', 'write', 'supervise'], birthday: '1970-01-01' }));
       else if (p.endsWith('/assistant/status')) data = { configured: false };
       else if (p.endsWith('/assistant/conversations')) data = Array.from({ length: 35 }, (_, i) => ({ id: memberId * 100 + i, title: (memberId === 1 ? '爸爸' : '妈妈') + '的对话' + '很长的标题'.repeat(8), updated_at: new Date().toISOString() }));
-      else if (p.endsWith('/assistant/messages')) data = route.request().method() === 'POST' ? { messages: [{ id: 999, role: 'assistant', content: '**新回复**，已收到测试消息。' }] } : [{ id: memberId, role: 'assistant', report_id: memberId, content: longAnswer, created_at: new Date().toISOString() }];
+      else if (p.endsWith('/assistant/messages')) data = route.request().method() === 'POST' ? {
+        messages: [{ id: 999, role: 'assistant', mode: 'knowledge', content: '**新回复**，已收到测试消息。[KB-001] [REPORT-002]',
+          knowledge_sources: [cholesterolSource], report_sources: [{ id: 'REPORT-002', report_id: 2, date: '2025-12-08' }] }],
+      } : [{ id: memberId, role: 'assistant', report_id: memberId, content: longAnswer, created_at: new Date().toISOString() }];
       else if (/\/reports(?:\/\d+)?$/.test(p)) {
         const report = { id: memberId, name: '生化检验报告', mime: 'image/png', report_date: '2025-12-08', ocr_status: 'done', indicators: [{ name: '谷氨酰转肽酶', value: '67', unit: 'IU/L', reference: '10-60', flag: '高于报告范围' }] };
         data = p.endsWith('/reports') ? [report] : report;
@@ -78,6 +88,21 @@ const longAnswer = '# 指标趋势\n\n**指标趋势**\n\n' + Array.from({ lengt
     await page.getByRole('button', { name:'发送消息', exact:true }).click();
     await page.getByText('新回复', { exact:true }).waitFor();
     assert(await page.locator('.conversation').evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop < 3));
+    const citation = page.getByRole('link', { name: /查看依据 中国血脂管理指南.*摘要.*第 2429 页/ });
+    assert.equal(await citation.innerText(), '文献 1');
+    assert(!/KB-001|REPORT-002/.test(await page.locator('.markdown-message').last().innerText()));
+    await citation.focus();
+    await page.keyboard.press('Enter');
+    const sourceLink = page.getByRole('link', { name: cholesterolSource.document, exact: true });
+    assert(await sourceLink.isVisible());
+    assert.equal(await sourceLink.getAttribute('href'), cholesterolSource.url);
+    assert.equal(await sourceLink.getAttribute('rel'), 'noopener noreferrer');
+    assert(await page.getByText('印刷第 2429 页', { exact: true }).isVisible());
+    assert(await page.getByText(cholesterolSource.excerpt, { exact: true }).isVisible());
+    await page.getByRole('link', { name: '查看依据 报告 2025-12-08', exact: true }).click();
+    const reportLink = page.locator('#chat-evidence-999-REPORT-002').getByRole('link', { name: '查看报告原件' });
+    assert(await reportLink.isVisible());
+    assert.match(await reportLink.getAttribute('href'), /\/members\/2\/reports\/2\/file$/);
     for (const tab of ['健康','计划','我的','小康']) {
       await page.locator('.bottom-navigation').getByRole('button', { name:tab, exact:true }).click();
       assert.equal(await page.locator('.bottom-navigation button.selected').innerText(), tab);

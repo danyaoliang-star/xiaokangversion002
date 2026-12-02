@@ -4,20 +4,30 @@ import tempfile
 import unittest
 import sys
 import io
+import json
 from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 
 temporary = tempfile.TemporaryDirectory()
-os.environ["DATABASE_URL"] = "sqlite:///" + str(Path(temporary.name) / "test.db")
+test_mysql_url = os.getenv('JIAHE_TEST_MYSQL_URL')
+if test_mysql_url:
+    from sqlalchemy.engine import make_url
+    test_url = make_url(test_mysql_url)
+    if test_url.get_backend_name() != 'mysql' or not (test_url.database or '').endswith('_qa'):
+        raise ValueError('JIAHE_TEST_MYSQL_URL must point to a dedicated MySQL schema ending in _qa')
+os.environ["DATABASE_URL"] = test_mysql_url or "sqlite:///" + str(Path(temporary.name) / "test.db")
 os.environ["DATA_DIR"] = str(Path(temporary.name) / "files")
 os.environ["OCR_WORKER"] = "0"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fastapi import HTTPException
+from backend.verification_login import sign_in
 from fastapi.testclient import TestClient
-from backend.main import app, engine, process_next_report, Report, Session, AssistantMessage, ReportArchive, Observation, ReportConfirmationEvent, DATA, MessageMetadata, ReportFingerprint, ReportReceipt
+from backend.main import app, engine, process_next_report, Report, Base, Session, AssistantMessage, ReportArchive, Observation, ReportConfirmationEvent, DATA, MessageMetadata, ReportFingerprint, ReportReceipt
 from sqlalchemy import select
-from backend.report_ocr import extract_dates, numbered_table
+from backend.report_ocr import extract_dates
+from backend.report_vision_ocr import ReportPage, VISION_DESTINATION, VisionOCRError
 from backend.report_analysis import extract_indicators
 from backend.report_labels import extract_report_label
 from backend.indicator_catalog import candidate_fields
@@ -26,6 +36,139 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 class WorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from backend.knowledge_import import load_drafts, publish
+
+        bundle = json.loads((Path(__file__).parent / 'knowledge_data' / 'initial.json').read_text(encoding='utf-8'))
+        Base.metadata.create_all(engine)
+        with Session(engine) as db, db.begin():
+            load_drafts(db, bundle)
+            for document in bundle:
+                publish(db, document['source_key'], document['version'], 'test fixture', 'Isolated integration test only')
+
+    def test_public_knowledge_sources_persist_and_require_member_read_access(self):
+        member = self.client.post('/api/v1/members', json={
+            'name': '知识出处测试', 'relation': '测试', 'birthday': '2000-01-01'}).json()['id']
+        path = f'/api/v1/members/{member}'
+        messages = path + '/assistant/messages'
+        with patch('backend.main.model_reply') as model:
+            result = self.client.post(messages, json={'content': 'ＬＤＬ－Ｃ 是什么？'})
+            answer = result.json()['messages'][1]
+            self.assertEqual(answer['mode'], 'knowledge')
+            self.assertEqual([row['indicator_code'] for row in answer['knowledge_sources']], ['ldl'])
+            source = answer['knowledge_sources'][0]
+            self.assertIn(f"[{source['id']}]", answer['content'])
+            self.assertTrue(source['url'].startswith('https://www.chinagp.net/'))
+            alias = self.client.post(messages, json={'content': '坏胆固醇是什么意思？'}).json()['messages'][1]
+            self.assertEqual(alias['knowledge_sources'][0]['id'], source['id'])
+            hdl = self.client.post(messages, json={'content': '好胆固醇是什么？'}).json()['messages'][1]
+            self.assertEqual([item['indicator_code'] for item in hdl['knowledge_sources']], ['hdl'])
+            tg = self.client.post(messages, json={'content': '甘油三酯是什么？'}).json()['messages'][1]
+            self.assertEqual(tg['knowledge_sources'][0]['indicator_code'], 'tg')
+            causes = self.client.post(messages, json={'content': '血脂异常可能是什么原因？'}).json()['messages'][1]
+            self.assertIn('成人血脂异常的可能因素', causes['content'])
+            blood_pressure = self.client.post(messages, json={'content': '在家怎么量血压？'}).json()['messages'][1]
+            self.assertEqual(blood_pressure['knowledge_sources'][0]['title'], '家庭血压怎么测')
+            if test_mysql_url:
+                fulltext = self.client.post(messages, json={'content': '上臂与心脏同高是什么意思？'}).json()['messages'][1]
+                self.assertEqual(fulltext['knowledge_sources'][0]['id'], blood_pressure['knowledge_sources'][0]['id'])
+            unmatched = self.client.post(messages, json={'content': '什么是月球潮汐？'}).json()['messages'][1]
+            self.assertIn('没有找到', unmatched['content'])
+            self.assertNotIn('knowledge_sources', unmatched)
+            model.assert_not_called()
+        restored = next(row for row in self.client.get(messages).json() if row['id'] == answer['id'])
+        self.assertEqual(restored['knowledge_sources'], answer['knowledge_sources'])
+        self.assertEqual(self.client.post(path + '/grants', json={'username': 'family', 'scope': 'read'}).status_code, 200)
+        grant = self.client.get(path + '/grants').json()[0]
+        with TestClient(app) as family:
+            sign_in(family, 'family', 'Health2026!')
+            self.assertEqual(family.post(messages, json={'content': 'LDL 是什么？'}).status_code, 200)
+            self.assertEqual(self.client.delete(path + f"/grants/{grant['id']}").status_code, 200)
+            self.assertEqual(family.get(messages).status_code, 403)
+
+    def test_report_and_public_knowledge_are_both_cited(self):
+        member, recent, root, _, payload = self.review_fixture()
+        payload['report_date'] = '2025-02-01'
+        self.assertEqual(self.client.post(root + '/confirm', json=payload).status_code, 200)
+        _, older, older_root, _, older_payload = self.review_fixture(content=b'older-knowledge-report', member_id=member)
+        self.assertEqual(self.client.post(older_root + '/confirm', json=older_payload).status_code, 200)
+        result = self.client.post(f'/api/v1/members/{member}/assistant/messages', json={
+            'content': '比较这两份报告的 LDL-C，并说明 LDL-C 是什么？', 'report_ids': [recent, older],
+        })
+        self.assertEqual(result.status_code, 200, result.text)
+        answer = result.json()['messages'][1]
+        self.assertEqual(answer['report_ids'], [recent, older])
+        self.assertEqual(answer['knowledge_sources'][0]['indicator_code'], 'ldl')
+        self.assertEqual([item['report_id'] for item in answer['report_sources']], [recent, older])
+        self.assertIn('一起看这几份报告', answer['content'])
+
+    def test_assistant_removes_forged_and_unsupported_citations_and_falls_back(self):
+        member = self.memory_fixture()
+        messages = f'/api/v1/members/{member}/assistant/messages'
+        request = {'content': '坏胆固醇是什么？', 'model_destination': 'https://model.test/v1'}
+        valid_reviews = []
+
+        def generate(system, history, question, *, evidence):
+            source = evidence['医学依据'][0]
+            return (f"LDL-C 是低密度脂蛋白所携带的胆固醇。 [{source['id']}]\n\n"
+                    f"LDL-C 越高越能保护心血管。 [{source['id']}]\n\n"
+                    '虚构报告显示您已经确诊。 [REPORT-123456] [KB-99999]')
+
+        def review(blocks, evidence, question, hints):
+            from backend.report_pipeline import Finding, Review
+            self.assertEqual(len(blocks), 2)
+            self.assertNotIn('越高越能保护', evidence['医学依据'][0]['summary'])
+            self.assertIn('越高越能保护', blocks[1])
+            valid_reviews.append(True)
+            return Review(issues=[Finding(block=1, kind='source_check', reason='与所引资料的风险方向相反')])
+
+        with patch('backend.main.model_configuration', return_value=('test', 'test', request['model_destination'])):
+            with patch('backend.main.model_reply', side_effect=generate), patch('backend.main.review_report_blocks', side_effect=review):
+                result = self.client.post(messages, json=request).json()['messages'][1]
+            self.assertTrue(valid_reviews)
+            self.assertIn('低密度脂蛋白所携带', result['content'])
+            self.assertNotIn('越高越能保护', result['content'])
+            self.assertNotIn('虚构报告', result['content'])
+            self.assertEqual(len(result['knowledge_sources']), 1)
+            with patch('backend.main.model_reply', side_effect=HTTPException(502, 'synthetic timeout')):
+                failure = self.client.post(messages, json=request).json()['messages'][1]
+                self.assertIn('AI 暂未完成解读', failure['content'])
+                self.assertEqual(len(failure['knowledge_sources']), 1)
+            with patch('backend.main.model_reply', return_value='这是通用科普。') as model:
+                unmatched = self.client.post(messages, json={**request, 'content': '什么是月球潮汐？'}).json()['messages'][1]
+                self.assertEqual(unmatched['mode'], 'model')
+                self.assertEqual(model.call_args.kwargs['evidence']['医学依据'], [])
+                self.assertNotIn('knowledge_sources', unmatched)
+
+    def test_knowledge_review_versions_deactivation_and_duplicate_import(self):
+        from backend.knowledge import KnowledgeChunk, retrieve
+        from backend.knowledge_import import load_drafts, publish
+
+        bundle = json.loads((Path(__file__).parent / 'knowledge_data' / 'initial.json').read_text(encoding='utf-8'))
+        fixture = bundle[0]
+        fixture.update(source_key='test-unique-review', version='1', title='专用测试文献')
+        fixture['chunks'] = [fixture['chunks'][0]]
+        entry = fixture['chunks'][0]
+        entry.update(title='演练专用指标释义', indicator_code='test-review', aliases=['演练专用指标'])
+        question = '演练专用指标是什么？'
+        with Session(engine) as db, db.begin():
+            self.assertEqual(load_drafts(db, [fixture])['inserted'], 1)
+            self.assertEqual(load_drafts(db, [fixture])['skipped'], 1)
+            self.assertEqual(retrieve(db, question), [])
+            publish(db, fixture['source_key'], '1', 'fixture reviewer', 'Review fixture only')
+            old = retrieve(db, question)[0]
+            fixture['version'] = '2'
+            entry['required_facts'] = ['adult']
+            self.assertEqual(load_drafts(db, [fixture])['inserted'], 1)
+            publish(db, fixture['source_key'], '2', 'fixture reviewer', 'Review fixture only')
+            self.assertEqual(retrieve(db, question), [])
+            current = retrieve(db, question, facts={'adult'})[0]
+            self.assertNotEqual(old['id'], current['id'])
+            self.assertEqual(current['version'], '2')
+            db.get(KnowledgeChunk, current['chunk_id']).enabled = False
+            self.assertEqual(retrieve(db, question, facts={'adult'}), [])
+
     def test_report_followup_keeps_context_and_latest_uses_sampling_date(self):
         member, latest_id, root, _, payload = self.review_fixture()
         payload['report_date'] = '2025-02-01'
@@ -61,7 +204,7 @@ class WorkflowTests(unittest.TestCase):
             'code': 'ldl', 'value': 2.5, 'condition': '空腹', 'measured_at': '2025-01-01T08:00', 'report_id': report['id']})
         self.assertEqual(observation.status_code, 200)
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.client.post(f'/api/v1/members/{member}/grants', json={'username': 'family', 'scope': 'read'})
             self.assertEqual(family.delete(url).status_code, 403)
             self.assertEqual(family.post(url + '/restore').status_code, 403)
@@ -76,7 +219,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.post(root, files={'file': ('again.png', content, 'image/png')}).status_code, 409)
         self.assertEqual(self.client.delete(f"/api/v1/members/2/reports/{report['id']}").status_code, 404)
         with TestClient(app) as restarted:
-            restarted.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+            sign_in(restarted, 'demo', 'Health2026!')
             self.assertEqual(len(restarted.get(root + '?trash=true').json()), 1)
             self.assertEqual(restarted.post(url + '/restore').status_code, 200)
             self.assertEqual(restarted.post(url + '/restore').status_code, 200)
@@ -93,7 +236,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.client.post(f'/api/v1/members/{member}/observations', json=body).status_code, 200)
         url = f'/api/v1/members/{member}/visit.pdf?start=2025-01-01&end=2025-01-31'
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.get(url).status_code, 403)
             grants = f'/api/v1/members/{member}/grants'
             self.client.post(grants, json={'username': 'family', 'scope': 'export'})
@@ -136,7 +279,7 @@ class WorkflowTests(unittest.TestCase):
             history = self.client.get(f'/api/v1/members/{member}/assistant/messages').json()
             self.assertTrue(next(row for row in history if row['id'] == source['id'])['memory_proposal']['saved'])
         with TestClient(app) as restarted:
-            restarted.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+            sign_in(restarted, 'demo', 'Health2026!')
             self.assertEqual(len(restarted.get(f'/api/v1/members/{member}/memories').json()['items']), 1)
 
     def test_memory_versions_edit_duplicate_rollback_and_validation(self):
@@ -188,7 +331,7 @@ class WorkflowTests(unittest.TestCase):
         saved = self.save_memory(member, 'test source', source_message_id=source['id']).json()['item']
         self.assertEqual(self.client.put(f'/api/v1/members/{other}/memories/{saved["id"]}', json={'content': 'hijack', 'confirmed': True}).status_code, 404)
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.get(f'/api/v1/members/{member}/memories').status_code, 403)
             grant = self.client.post(f'/api/v1/members/{member}/grants', json={'username': 'family', 'scope': 'read'})
             self.assertEqual(grant.status_code, 200)
@@ -204,25 +347,28 @@ class WorkflowTests(unittest.TestCase):
     def test_memory_model_opt_in_binds_destination_and_excludes_local_history(self):
         member = self.memory_fixture()
         other = self.memory_fixture()
-        self.save_memory(member, 'LOCAL_ONLY_SECRET')
-        self.save_memory(other, 'OTHER_MEMBER_SECRET')
+        self.save_memory(member, 'LOCAL_ONLY_SECRET', category='history')
+        self.save_memory(other, 'OTHER_MEMBER_SECRET', category='history')
         with patch.dict(os.environ, {'ASSISTANT_API_KEY': 'test', 'ASSISTANT_MODEL': 'test', 'ASSISTANT_API_BASE': 'https://model.test/v1'}), patch('backend.main.model_reply', return_value='mock reply') as model:
             self.client.post(f'/api/v1/members/{member}/assistant/messages', json={'content': '帮我记住：PENDING_SECRET'})
             self.client.post(f'/api/v1/members/{member}/assistant/messages', json={'content': '健康记忆'})
             self.assertEqual(self.save_memory(member, 'model consent mismatch', use_in_model=True, model_destination='https://wrong.test/v1').status_code, 409)
-            allowed = self.save_memory(member, 'MODEL_ALLOWED', use_in_model=True, model_destination='https://model.test/v1').json()['item']
-            self.client.post(f'/api/v1/members/{member}/assistant/messages', json={'content': '你好', 'model_destination': 'https://model.test/v1'})
-            system, history, question = model.call_args.args
-            self.assertIn('MODEL_ALLOWED', system)
+            allowed = self.save_memory(member, 'MODEL_ALLOWED', category='history', use_in_model=True, model_destination='https://model.test/v1').json()['item']
+            probe = {'content': '如何结合我的病史解释血脂异常？', 'model_destination': 'https://model.test/v1'}
+            self.client.post(f'/api/v1/members/{member}/assistant/messages', json=probe)
+            payload = str(model.call_args.kwargs['evidence'])
+            self.assertIn('MODEL_ALLOWED', payload)
             for marker in ['LOCAL_ONLY_SECRET', 'OTHER_MEMBER_SECRET', 'PENDING_SECRET']:
-                self.assertNotIn(marker, system + str(history))
+                self.assertNotIn(marker, payload + str(model.call_args.args[1]))
+            self.client.post(f'/api/v1/members/{member}/assistant/messages', json={**probe, 'content': '你好'})
+            self.assertNotIn('MODEL_ALLOWED', str(model.call_args.kwargs['evidence']))
             self.client.put(f'/api/v1/members/{member}/memories/{allowed["id"]}', json={'content': allowed['content'], 'confirmed': True, 'revision': allowed['revision'], 'state': 'archived'})
-            self.client.post(f'/api/v1/members/{member}/assistant/messages', json={'content': '你好', 'model_destination': 'https://model.test/v1'})
-            self.assertNotIn('MODEL_ALLOWED', model.call_args.args[0])
-            self.save_memory(member, 'OLD_DESTINATION', use_in_model=True, model_destination='https://model.test/v1')
+            self.client.post(f'/api/v1/members/{member}/assistant/messages', json=probe)
+            self.assertNotIn('MODEL_ALLOWED', str(model.call_args.kwargs['evidence']))
+            self.save_memory(member, 'OLD_DESTINATION', category='history', use_in_model=True, model_destination='https://model.test/v1')
             with patch.dict(os.environ, {'ASSISTANT_API_BASE': 'https://new-model.test/v1'}):
-                self.client.post(f'/api/v1/members/{member}/assistant/messages', json={'content': '你好', 'model_destination': 'https://new-model.test/v1'})
-                self.assertNotIn('OLD_DESTINATION', model.call_args.args[0])
+                self.client.post(f'/api/v1/members/{member}/assistant/messages', json={**probe, 'model_destination': 'https://new-model.test/v1'})
+                self.assertNotIn('OLD_DESTINATION', str(model.call_args.kwargs['evidence']))
 
     def test_memory_long_proposals_and_category_queries(self):
         member = self.memory_fixture()
@@ -268,7 +414,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('建议结合家族心血管病史进一步评估', signal['text'])
             model.assert_not_called()
         with TestClient(app) as restarted:
-            restarted.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+            sign_in(restarted, 'demo', 'Health2026!')
             persisted = restarted.post('/api/v1/family/lpa/compare', json={'member_ids': people}).json()
             self.assertEqual(persisted['relationships'][0]['kind'], 'parent_child')
             self.assertTrue(persisted['signals'][0]['family_signal'])
@@ -361,7 +507,7 @@ class WorkflowTests(unittest.TestCase):
         for member in people:
             self.client.post(f'/api/v1/members/{member}/grants', json={'username': 'family', 'scope': 'read'})
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.post('/api/v1/family/lpa/compare', json={'member_ids': people}).status_code, 200)
             self.assertEqual(family.put(f'/api/v1/family/relationships/{people[0]}/{people[1]}', json={'kind': 'parent_child', 'confirmed': True}).status_code, 403)
             permission = self.client.get(f'/api/v1/members/{people[1]}/grants').json()[0]
@@ -411,7 +557,7 @@ class WorkflowTests(unittest.TestCase):
         self.client.post(root + '/confirm', json=payload)
         chat_root = f'/api/v1/members/{member}/assistant'
         chat = self.client.post(chat_root + '/conversations', json={}).json()['id']
-        with patch('backend.main.recognize_report') as ocr, patch('backend.main.model_reply') as model:
+        with patch('backend.main.recognize_report_with_vision') as ocr, patch('backend.main.model_reply') as model:
             result = self.client.post(f'/api/v1/members/{member}/reports?source=chat&conversation_id={chat}',
                 files={'file': ('chat-copy.png', b'\x89PNG\r\n\x1a\n' + marker, 'image/png')})
             self.assertEqual(result.status_code, 200)
@@ -421,7 +567,7 @@ class WorkflowTests(unittest.TestCase):
             model.assert_not_called()
         messages = self.client.get(chat_root + f'/messages?conversation_id={chat}').json()
         self.assertEqual(messages[0]['attachments'][0]['report_id'], identifier)
-        self.assertIn('没有重复归档', messages[1]['content'])
+        self.assertIn('人工确认指标', messages[1]['content'])
         self.assertEqual(len(self.client.get(f'/api/v1/members/{member}/reports').json()), 1)
         self.assertEqual(len(self.client.get(f'/api/v1/members/{member}/observations').json()), 3)
         self.assertEqual(self.client.get(root).json()['revision'], review['revision'] + 1)
@@ -448,7 +594,7 @@ class WorkflowTests(unittest.TestCase):
             db.add(Observation(member_id=member, report_id=identifiers[1], code='glucose', value=5, measured_at='2024-01-03', condition='未注明', note='已有记录', recorder_id=1))
             db.commit()
         with TestClient(app) as restarted:
-            restarted.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+            sign_in(restarted, 'demo', 'Health2026!')
             rows = restarted.get(f'/api/v1/members/{member}/reports').json()
             self.assertEqual([row['id'] for row in rows], [identifiers[1]])
             for identifier in identifiers:
@@ -478,9 +624,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_ocr_worker_saves_test_name_without_model_calls(self):
         member = self.client.post('/api/v1/members', json={'name': '模拟检测名称', 'relation': '演示', 'birthday': '2000-01-01'}).json()['id']
-        uploaded = self.client.post(f'/api/v1/members/{member}/reports', files={'file': ('original-test-name.png', b'\x89PNG\r\n\x1a\nname-fixture', 'image/png')}).json()
         result = {'report_date': '2025-01-01', 'date_candidates': [], 'ocr_text': '检测项目：血清肌酸激酶测定'}
-        with patch('backend.main.recognize_report', return_value=result), patch('backend.main.model_reply') as model:
+        with patch('backend.main.vision_ocr_key', return_value='fixture'), patch('backend.main.recognize_report_with_vision', return_value=result), patch('backend.main.model_reply') as model:
+            uploaded = self.client.post(f'/api/v1/members/{member}/reports', data={'ocr_destination': VISION_DESTINATION},
+                files={'file': ('original-test-name.png', b'\x89PNG\r\n\x1a\nname-fixture', 'image/png')})
+            self.assertEqual(uploaded.status_code, 200, uploaded.text)
             while process_next_report():
                 pass
             model.assert_not_called()
@@ -501,13 +649,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.patch(root + '/test-name', json={'test_name': '旧页面备注', 'revision': original['revision']}).status_code, 409)
         date_result = self.client.patch(root + '/date', json={'report_date': '2024-01-02', 'revision': edited.json()['revision']}).json()
         self.assertEqual(date_result['test_name'], '血脂复查（空腹）')
-        self.assertEqual(self.client.post(root + '/retry').json()['test_name'], '血脂复查（空腹）')
-        with patch('backend.main.recognize_report', return_value={'report_date': '2024-01-03', 'date_candidates': [], 'ocr_text': '检测项目：肝功能检测'}), patch('backend.main.model_configuration', return_value=('', '', '')):
+        self.assertEqual(self.client.post(root + '/retry').status_code, 409)
+        extracted = {'report_date': '2024-01-03', 'date_candidates': [], 'ocr_text': '检测项目：肝功能检测\n葡萄糖 | 5.0 | mmol/L | 3.9-6.1'}
+        with patch('backend.main.vision_ocr_key', return_value='fixture'), patch('backend.main.recognize_report_with_vision', return_value=extracted):
+            retried = self.client.post(root + '/retry', json={'confirmed': True, 'destination': VISION_DESTINATION, 'revision': date_result['revision']})
+            self.assertEqual(retried.json()['test_name'], '血脂复查（空腹）')
             while process_next_report():
                 pass
         self.assertEqual(self.client.get(root).json()['test_name'], '血脂复查（空腹）')
         with TestClient(app) as restarted:
-            restarted.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+            sign_in(restarted, 'demo', 'Health2026!')
             self.assertEqual(restarted.get(f'/api/v1/members/{member}/reports').json()[0]['test_name'], '血脂复查（空腹）')
 
     def test_report_test_name_changes_require_member_write_access(self):
@@ -519,15 +670,15 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.client.patch(root + '/test-name', json={**payload, 'test_name': name}).status_code, 422)
         self.client.post(f'/api/v1/members/{member}/grants', json={'username': 'family', 'scope': 'read'})
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.get(root).status_code, 200)
             self.assertEqual(family.patch(root + '/test-name', json=payload).status_code, 403)
 
     def test_legacy_ocr_text_gets_report_test_name_without_reupload_or_model(self):
         member, identifier, root, _, _ = self.review_fixture()
-        with patch('backend.main.recognize_report') as ocr, patch('backend.main.model_reply') as model:
+        with patch('backend.main.recognize_report_with_vision') as ocr, patch('backend.main.model_reply') as model:
             with TestClient(app) as restarted:
-                restarted.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+                sign_in(restarted, 'demo', 'Health2026!')
                 result = restarted.get(root).json()
                 self.assertEqual(result['test_name'], '血脂、血糖检测')
             ocr.assert_not_called()
@@ -572,7 +723,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(repeat.json()['replayed'])
         self.assertEqual(len(self.client.get(f'/api/v1/members/{member}/observations').json()), 3)
         with TestClient(app) as restarted:
-            restarted.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+            sign_in(restarted, 'demo', 'Health2026!')
             persisted = restarted.get(root + '/review').json()['confirmation']
             self.assertEqual(persisted['records'], records)
             self.assertEqual(persisted['snapshot']['items'][1]['source_index'], 1)
@@ -636,7 +787,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.post(f'/api/v1/members/1/reports/{identifier}/confirm', json=payload).status_code, 404)
         self.client.post(f'/api/v1/members/{member}/grants', json={'username': 'family', 'scope': 'read'})
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.get(root + '/review').status_code, 200)
             self.assertEqual(family.post(root + '/confirm', json=payload).status_code, 403)
         grants = self.client.get(f'/api/v1/members/{member}/grants').json()
@@ -644,7 +795,7 @@ class WorkflowTests(unittest.TestCase):
             self.client.delete(f'/api/v1/members/{member}/grants/{grant["id"]}')
         self.client.post(f'/api/v1/members/{member}/grants', json={'username': 'family', 'scope': 'write'})
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.get(root + '/review').status_code, 403)
             self.assertEqual(family.post(root + '/confirm', json=payload).status_code, 403)
 
@@ -693,11 +844,15 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('人工确认', prompt)
             self.assertIn('2.8', prompt)
             self.assertIn('2025-02-01', prompt)
-            self.assertEqual(self.client.get(root + '/saved-analysis').json()['text'], '已根据确认指标解读')
+            readings = model.call_args.kwargs['evidence']['当前报告']['检测结果']
+            self.assertTrue(any(row['name'] == '脂蛋白(a)' and row['value'] == 46 and row['unit'] == 'mg/dL'
+                                for row in readings))
+            summary = self.client.get(root + '/saved-analysis').json()['text']
+            self.assertEqual(summary, '已根据确认指标解读')
             self.assertIsNone(self.client.get(older_root + '/saved-analysis').json())
             model.assert_called_once()
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.get(root + '/saved-analysis').status_code, 403)
             self.client.post(f'/api/v1/members/{member}/grants', json={'username': 'family', 'scope': 'read'})
             self.assertIsNone(family.get(root + '/saved-analysis').json())
@@ -724,7 +879,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.patch(root + f'/conversations/{first}', json={'title': '我的独立对话'}).status_code, 200)
         self.assertEqual(self.client.patch(root + f'/conversations/{first}', json={'title': '  '}).status_code, 422)
         with TestClient(app) as restarted:
-            restarted.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+            sign_in(restarted, 'demo', 'Health2026!')
             chats = restarted.get(root + '/conversations').json()
             self.assertEqual(next(row for row in chats if row['id'] == first)['title'], '我的独立对话')
             self.assertEqual(restarted.get(root + f'/messages?conversation_id={first}').json(), messages)
@@ -734,11 +889,13 @@ class WorkflowTests(unittest.TestCase):
         root = '/api/v1/members/1/assistant'
         first = self.client.post(root + '/conversations', json={}).json()['id']
         second = self.client.post(root + '/conversations', json={}).json()['id']
-        uploaded = self.client.post(f'/api/v1/members/1/reports?source=chat&conversation_id={first}', files={'file': ('thread-report.png', b'\x89PNG\r\n\x1a\nthread-report', 'image/png')})
+        with patch('backend.main.vision_ocr_key', return_value='fixture'):
+            uploaded = self.client.post(f'/api/v1/members/1/reports?source=chat&conversation_id={first}', data={'ocr_destination': VISION_DESTINATION},
+                files={'file': ('thread-report.png', b'\x89PNG\r\n\x1a\nthread-report', 'image/png')})
         self.assertEqual(uploaded.status_code, 200)
         report_id = uploaded.json()['id']
         extracted = {'report_date': '2024-01-03', 'date_candidates': [], 'ocr_text': '葡萄糖 | 5.0 | mmol/L | 3.9-6.1'}
-        with patch.dict(os.environ, {'ASSISTANT_API_KEY': 'test', 'ASSISTANT_MODEL': 'test'}), patch('backend.main.recognize_report', return_value=extracted), patch('backend.main.model_reply', return_value='独立报告解读') as model:
+        with patch.dict(os.environ, {'ASSISTANT_API_KEY': 'test', 'ASSISTANT_MODEL': 'test'}), patch('backend.main.vision_ocr_key', return_value='fixture'), patch('backend.main.recognize_report_with_vision', return_value=extracted), patch('backend.main.model_reply', return_value='独立报告解读') as model:
             while process_next_report():
                 pass
             first_rows = self.client.get(root + f'/messages?conversation_id={first}').json()
@@ -765,7 +922,7 @@ class WorkflowTests(unittest.TestCase):
         grant = next(row for row in self.client.get('/api/v1/members/1/grants').json() if row['scope'] == 'read')
         try:
             with TestClient(app) as family:
-                family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+                sign_in(family, 'family', 'Health2026!')
                 self.assertNotIn(identifier, [row['id'] for row in family.get(root + '/conversations').json()])
                 self.assertEqual(family.get(root + f'/messages?conversation_id={identifier}').status_code, 404)
                 self.assertEqual(family.post(root + '/messages', json={'conversation_id': identifier, 'content': '你好'}).status_code, 404)
@@ -781,21 +938,30 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(next(row for row in self.client.get('/api/v1/members').json() if row['id'] == created['id'])['note'], '已保存备注')
         self.assertEqual(self.client.put(path, json={**updated, 'birthday': '2999-01-01'}).status_code, 422)
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.put(path, json=updated).status_code, 403)
 
     def test_chat_upload_has_persistent_attachment_and_timestamps(self):
-        uploaded = self.client.post("/api/v1/members/1/reports?source=chat",
-            files={"file": ("chat-image.png", b"\x89PNG\r\n\x1a\nchat-image", "image/png")})
+        root = '/api/v1/members/1'
+        chat = self.client.post(root + '/assistant/conversations', json={}).json()['id']
+        path = root + f'/reports?source=chat&batch=true&conversation_id={chat}'
+        files = [('file', (f'chat-image-{n}.png', b'\x89PNG\r\n\x1a\nchat-image-' + bytes([n]), 'image/png')) for n in (1, 2)]
+        fields = {'content': '帮我对照这两张图', 'upload_token': '1' * 36}
+        uploaded = self.client.post(path, files=files, data=fields)
         self.assertEqual(uploaded.status_code, 200)
-        report_id = uploaded.json()["id"]
-        history = self.client.get("/api/v1/members/1/assistant/messages").json()
-        message = next(row for row in history if row["content"] == "上传报告「chat-image.png」")
-        self.assertEqual(message["attachments"][0]["report_id"], report_id)
+        reports = uploaded.json()['reports']
+        report_ids = [report['id'] for report in reports]
+        self.assertTrue(all(report['ocr_status'] == 'failed' for report in reports))
+        self.assertEqual(self.client.post(path, files=files, data=fields).status_code, 200)
+        history = self.client.get(root + f'/assistant/messages?conversation_id={chat}').json()
+        messages = [row for row in history if row['content'] == fields['content']]
+        self.assertEqual(len(messages), 1)
+        message = messages[0]
+        self.assertEqual([attachment['report_id'] for attachment in message['attachments']], report_ids)
         self.assertEqual(message["attachments"][0]["mime"], "image/png")
         self.assertIsNotNone(datetime.fromisoformat(message["created_at"]).tzinfo)
         with TestClient(app) as restarted:
-            restarted.post("/api/v1/sessions", json={"username": "demo", "password": "Health2026!"})
+            sign_in(restarted, "demo", "Health2026!")
             rows = restarted.get("/api/v1/members/1/assistant/messages").json()
             persisted = next(row for row in rows if row["id"] == message["id"])
             self.assertEqual(persisted["attachments"], message["attachments"])
@@ -819,7 +985,7 @@ class WorkflowTests(unittest.TestCase):
             message_ids = [message.id for message in uploads]
             plain_id = plain.id
         with TestClient(app) as restarted:
-            restarted.post("/api/v1/sessions", json={"username": "demo", "password": "Health2026!"})
+            sign_in(restarted, "demo", "Health2026!")
             rows = restarted.get(f"/api/v1/members/{member_id}/assistant/messages").json()
             for message_id, report_id in zip(message_ids, report_ids):
                 row = next(row for row in rows if row["id"] == message_id)
@@ -827,41 +993,23 @@ class WorkflowTests(unittest.TestCase):
                 self.assertTrue(row["created_at"].endswith("+00:00"))
             unknown = next(row for row in rows if row["id"] == plain_id)
             self.assertIsNone(unknown["created_at"])
-    def test_upload_automatically_updates_receipt_with_local_ocr(self):
-        uploaded = self.client.post("/api/v1/members/1/reports?source=chat",
-            files={"file": ("automatic.pdf", b"%PDF-1.4\nautomatic-fixture\n%%EOF", "application/pdf")})
-        identifier = uploaded.json()["id"]
+    def test_deepseek_upload_updates_receipt_without_chat_model(self):
         extracted = {"report_date": "2024-01-03", "date_candidates": [],
                      "ocr_text": "葡萄糖 | 5.0 | mmol/L | 3.9-6.1"}
-        with patch.dict(os.environ, {"ASSISTANT_API_KEY": "test-key", "ASSISTANT_MODEL": "test-model"}):
-            with patch("backend.main.recognize_report", return_value=extracted), patch("backend.main.model_reply", return_value="自动报告解读测试") as mocked:
-                while process_next_report():
-                    pass
-                mocked.assert_not_called()
+        with patch('backend.main.vision_ocr_key', return_value='fixture'), patch('backend.main.recognize_report_with_vision', return_value=extracted), patch('backend.main.model_reply') as model:
+            uploaded = self.client.post('/api/v1/members/1/reports?source=chat', data={'ocr_destination': VISION_DESTINATION},
+                files={'file': ('automatic.pdf', b'%PDF-1.4\nautomatic-fixture\n%%EOF', 'application/pdf')})
+            identifier = uploaded.json()['id']
+            self.assertEqual(uploaded.json()['ocr_status'], 'queued')
+            while process_next_report():
+                pass
+            model.assert_not_called()
         history = self.client.get("/api/v1/members/1/assistant/messages").json()
         self.assertTrue(any("葡萄糖" in row["content"] and row["mode"] == "archive" for row in history))
         report = self.client.get(f"/api/v1/members/1/reports/{identifier}").json()
         self.assertEqual(report["ocr_status"], "done")
+        self.assertEqual(report['ocr_engine'], 'deepseek')
         self.assertIsNone(self.client.get(f"/api/v1/members/1/reports/{identifier}/saved-analysis").json())
-
-    def test_numbered_table_preserves_column_alignment(self):
-        def cell(text, x, y):
-            return ([[x - 10, y - 8], [x + 10, y - 8], [x + 10, y + 8], [x - 10, y + 8]], text, .99)
-        cells = [cell("中文名称", 80, 20), cell("结果", 250, 20), cell("单位", 380, 20), cell("参考区间", 530, 20)]
-        names = ["葡萄糖", "谷丙转氨酶", "谷草转氨酶", "碱性磷酸酶", "谷酰转肽酶"]
-        values = ["5.0", "39", "27", "105", "22"]
-        ranges = ["3.9-6.1", "9-50", "15-40", "45-125", "10-60"]
-        for index, (name, value, reference) in enumerate(zip(names, values, ranges)):
-            y = 70 + 40 * index
-            cells.extend([cell(f"{index + 1}*{name}", 80, y + 12), cell(value, 250, y),
-                          cell("mmol/L" if index == 0 else "IU/L", 380, y), cell(reference, 530, y)])
-        aligned = numbered_table(cells)
-        self.assertEqual(len(aligned), 5)
-        items = extract_indicators("【按列对齐的编号表格】\n" + "\n".join(aligned))
-        self.assertEqual(next(item for item in items if item["name"] == "谷草转氨酶")["value"], "27")
-        self.assertTrue(all(item["flag"] == "报告范围内" for item in items))
-        cells.pop()
-        self.assertEqual(numbered_table(cells), [])
 
     def test_incomplete_ocr_rows_are_not_interpreted_as_results(self):
         self.assertEqual(extract_indicators("总胆汁酸 | 0.00-5.20"), [])
@@ -886,7 +1034,7 @@ class WorkflowTests(unittest.TestCase):
         self.addCleanup(reviewer.stop)
         self.context = TestClient(app)
         self.client = self.context.__enter__()
-        result = self.client.post("/api/v1/sessions", json={"username": "demo", "password": "Health2026!"})
+        result = sign_in(self.client, "demo", "Health2026!")
         self.assertEqual(result.status_code, 200)
 
     def tearDown(self):
@@ -898,7 +1046,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         identifier = result.json()["id"]
         with TestClient(app) as second:
-            second.post("/api/v1/sessions", json={"username": "demo", "password": "Health2026!"})
+            sign_in(second, "demo", "Health2026!")
             rows = second.get("/api/v1/members/1/observations").json()
             self.assertTrue(any(row["id"] == identifier for row in rows))
         self.assertEqual(self.client.post("/api/v1/members/1/observations", json={**payload, "ref_low": 8, "ref_high": 1}).status_code, 422)
@@ -921,11 +1069,11 @@ class WorkflowTests(unittest.TestCase):
             db.commit()
             identifier = legacy.id
         with TestClient(app) as restarted:
-            restarted.post("/api/v1/sessions", json={"username": "demo", "password": "Health2026!"})
+            sign_in(restarted, "demo", "Health2026!")
             rows = restarted.get("/api/v1/members/3/reports").json()
             restored = next(row for row in rows if row["id"] == identifier)
             self.assertIsNone(restored["report_date"])
-            self.assertEqual(restored["ocr_status"], "queued")
+            self.assertEqual(restored["ocr_status"], "failed")
 
     def test_report_sort_date_confirmation_and_version(self):
         identifiers = []
@@ -941,7 +1089,7 @@ class WorkflowTests(unittest.TestCase):
         oldest = self.client.get("/api/v1/members/2/reports?sort=oldest").json()
         self.assertEqual([r["id"] for r in oldest], [identifiers[1], identifiers[0], identifiers[2]])
         with TestClient(app) as family:
-            family.post("/api/v1/sessions", json={"username": "family", "password": "Health2026!"})
+            sign_in(family, "family", "Health2026!")
             self.assertEqual(family.get(f"/api/v1/members/2/reports/{identifiers[0]}").status_code, 403)
             self.assertEqual(family.patch(f"/api/v1/members/2/reports/{identifiers[0]}/date", json={"report_date": "2023-01-01", "revision": 2}).status_code, 403)
             self.assertEqual(family.post("/api/v1/members/1/assistant/messages",
@@ -957,10 +1105,14 @@ class WorkflowTests(unittest.TestCase):
         draw.text((70, 480), "报告日期：2024-01-03 10:00", font=font, fill="black")
         stream = io.BytesIO()
         image.save(stream, format="PNG")
-        result = self.client.post("/api/v1/members/1/reports?source=chat", files={"file": ("ocr-sample.png", stream.getvalue(), "image/png")})
-        identifier = result.json()["id"]
-        while process_next_report():
-            pass
+        page = ReportPage.model_validate({'dates': ['采样时间：2024-01-02', '报告日期：2024-01-03'],
+            'rows': [{'name': '葡萄糖', 'value': '5.0', 'unit': 'mmol/L', 'reference': '3.9-6.1'}]})
+        with patch('backend.main.vision_ocr_key', return_value='fixture'), patch('backend.report_vision_ocr._read_page', return_value=page):
+            result = self.client.post('/api/v1/members/1/reports?source=chat', data={'ocr_destination': VISION_DESTINATION},
+                files={'file': ('ocr-sample.png', stream.getvalue(), 'image/png')})
+            identifier = result.json()['id']
+            while process_next_report():
+                pass
         path = f"/api/v1/members/1/reports/{identifier}"
         detail = self.client.get(path).json()
         self.assertEqual(detail["ocr_status"], "done", detail.get("ocr_error"))
@@ -984,25 +1136,33 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get(path + "/thumbnail").status_code, 200)
         corrected = self.client.patch(path + "/date", json={"report_date": "2023-12-31", "revision": detail["revision"]})
         self.assertEqual(corrected.status_code, 200)
-        self.client.post(path + "/retry")
-        while process_next_report():
-            pass
+        with patch('backend.main.vision_ocr_key', return_value='fixture'), patch('backend.report_vision_ocr._read_page', side_effect=VisionOCRError('测试识别失败')):
+            revision = corrected.json()['revision']
+            retried = self.client.post(path + '/retry', json={'confirmed': True, 'destination': VISION_DESTINATION, 'revision': revision})
+            self.assertEqual(retried.status_code, 200, retried.text)
+            while process_next_report():
+                pass
         detail = self.client.get(path).json()
         self.assertEqual(detail["report_date"], "2023-12-31")
         self.assertEqual(detail["date_source"], "manual")
+        self.assertEqual(detail['ocr_status'], 'done')
+        self.assertEqual(detail['vision_ocr_error'], '测试识别失败')
+        self.assertTrue(detail['indicators'])
         scan = io.BytesIO()
         image.save(scan, format="PDF", resolution=120)
-        uploaded_pdf = self.client.post("/api/v1/members/1/reports", files={"file": ("scan.pdf", scan.getvalue(), "application/pdf")})
-        pdf_id = uploaded_pdf.json()["id"]
-        while process_next_report():
-            pass
+        with patch('backend.main.vision_ocr_key', return_value='fixture'), patch('backend.report_vision_ocr._read_page', return_value=page):
+            uploaded_pdf = self.client.post('/api/v1/members/1/reports', data={'ocr_destination': VISION_DESTINATION},
+                files={'file': ('scan.pdf', scan.getvalue(), 'application/pdf')})
+            pdf_id = uploaded_pdf.json()['id']
+            while process_next_report():
+                pass
         scanned = self.client.get(f"/api/v1/members/1/reports/{pdf_id}").json()
         self.assertEqual(scanned["ocr_status"], "done", scanned.get("ocr_error"))
         self.assertEqual(scanned["report_date"], "2024-01-03", scanned.get("ocr_text"))
 
     def test_scope_and_revocation(self):
         with TestClient(app) as family:
-            family.post("/api/v1/sessions", json={"username": "family", "password": "Health2026!"})
+            sign_in(family, "family", "Health2026!")
             self.assertEqual(family.get("/api/v1/members/1/observations").status_code, 403)
             self.assertEqual(family.get("/api/v1/members/1/plans").status_code, 200)
             self.assertEqual(family.get("/api/v1/members/2/plans").status_code, 403)
@@ -1038,7 +1198,7 @@ class WorkflowTests(unittest.TestCase):
     def test_logout_invalidates_session(self):
         self.client.delete("/api/v1/sessions")
         self.assertEqual(self.client.get("/api/v1/members").status_code, 401)
-        self.assertEqual(self.client.post("/api/v1/sessions", json={"username": "demo", "password": "wrong"}).status_code, 401)
+        self.assertEqual(sign_in(self.client, "demo", "wrong").status_code, 401)
 
     def test_assistant_uses_member_records_and_saves_history(self):
         result = self.client.post("/api/v1/members/1/assistant/messages", json={"content": "最近血压指标怎么样？"})
@@ -1052,14 +1212,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/members/2/assistant/messages").json(), [])
         self.assertEqual(self.client.post("/api/v1/members/1/assistant/messages", json={"content": "  "}).status_code, 422)
         with TestClient(app) as family:
-            family.post("/api/v1/sessions", json={"username": "family", "password": "Health2026!"})
+            sign_in(family, "family", "Health2026!")
             self.assertEqual(family.get("/api/v1/members/1/assistant/messages").status_code, 403)
             self.assertEqual(family.post("/api/v1/members/2/assistant/messages", json={"content": "健康指标"}).status_code, 403)
 
     def test_assistant_respects_revoked_plan_permissions(self):
         self.client.post("/api/v1/members/1/grants", json={"username": "family", "scope": "read"})
         with TestClient(app) as family:
-            family.post("/api/v1/sessions", json={"username": "family", "password": "Health2026!"})
+            sign_in(family, "family", "Health2026!")
             answer = family.post("/api/v1/members/1/assistant/messages", json={"content": "今天的计划完成了吗？"})
             self.assertEqual(answer.status_code, 200)
             self.assertIn("散步", answer.json()["messages"][1]["content"])

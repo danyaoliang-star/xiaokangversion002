@@ -6,6 +6,7 @@ from datetime import date
 from unittest.mock import patch
 
 import verify as fixture
+from backend.verification_login import sign_in
 from backend.main import app, engine, Session, Observation, Plan, HealthMemory, ReportTrash
 from backend.lifestyle import lifestyle_actions
 from fastapi.testclient import TestClient
@@ -16,7 +17,7 @@ class LifestyleTests(unittest.TestCase):
     def setUp(self):
         self.context = TestClient(app)
         self.client = self.context.__enter__()
-        self.client.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+        sign_in(self.client, 'demo', 'Health2026!')
         self.member = self.client.post('/api/v1/members', json={'name': '生活建议测试', 'relation': '测试', 'birthday': '1980-01-01'}).json()['id']
         self.base = f'/api/v1/members/{self.member}'
         self.report = self.client.post(self.base + '/reports', files={'file': ('test.png', b'\x89PNG\r\n\x1a\nlifestyle', 'image/png')}).json()['id']
@@ -48,7 +49,7 @@ class LifestyleTests(unittest.TestCase):
         empty = self.client.post(self.base + '/reports', files={'file': ('empty.png', b'\x89PNG\r\n\x1a\nempty', 'image/png')}).json()['id']
         self.assertEqual(self.client.post(self.base + '/lifestyle', json={'report_ids': [empty]}).status_code, 422)
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.get(self.base + '/lifestyle').status_code, 403)
             self.client.post(self.base + '/grants', json={'username': 'family', 'scope': 'read'})
             self.assertEqual(family.get(self.base + '/lifestyle').status_code, 200)

@@ -4,24 +4,30 @@ import math
 import re
 from datetime import date, datetime, timezone, timedelta
 
-from backend.indicator_catalog import CATALOG, canonical_unit, normalize_measurement, quality_issues
+from backend.indicator_catalog import (
+    CATALOG, MEASUREMENT_UNIT, canonical_unit, convert_measurement, normalize_measurement,
+    quality_issues, report_reference_direction,
+)
 
 
 UNKNOWN_CONDITIONS = {"", "未注明", "未知"}
 INDICATOR_TERMS = {
     "sbp": ("收缩压", "SBP"),
     "dbp": ("舒张压", "DBP"),
-    "fbg": ("空腹血糖", "FBG"),
+    "fbg": ("空腹血糖", "FBG", "FPG"),
     "glucose": ("葡萄糖",),
+    "hba1c": ("糖化血红蛋白", "HbA1c"),
     "weight": ("体重",),
-    "ldl": ("低密度脂蛋白胆固醇", "低密度脂蛋白", "LDL"),
-    "hdl": ("高密度脂蛋白胆固醇", "高密度脂蛋白", "HDL"),
+    "ldl": ("低密度脂蛋白胆固醇", "低密度脂蛋白", "LDL-C", "LDL"),
+    "hdl": ("高密度脂蛋白胆固醇", "高密度脂蛋白", "HDL-C", "HDL"),
     "tg": ("甘油三酯", "TG"),
     "tc": ("总胆固醇", "TC"),
     "lpa": ("脂蛋白(a)", "脂蛋白（a）", "Lp(a)", "LPA"),
     "lpa_nmol": ("脂蛋白(a)", "脂蛋白（a）", "Lp(a)", "LPA"),
     "lpa_mg_l": ("脂蛋白(a)", "脂蛋白（a）", "Lp(a)", "LPA"),
     "apob": ("载脂蛋白B", "ApoB"),
+    "apoa1": ("载脂蛋白A1", "ApoA1"),
+    "apoe": ("载脂蛋白E", "ApoE"),
     "alt": ("谷丙转氨酶", "丙氨酸氨基转移酶", "ALT"),
     "ast": ("谷草转氨酶", "天门冬氨酸氨基转移酶", "AST"),
     "alp": ("碱性磷酸酶", "ALP"),
@@ -34,15 +40,21 @@ INDICATOR_TERMS = {
     "dbil": ("直接胆红素",),
     "ibil": ("间接胆红素",),
     "tba": ("总胆汁酸",),
-    "creatinine": ("肌酐",),
+    "creatinine": ("肌酐", "CREA"),
     "ua": ("尿酸",),
+    "egfr": ("估算肾小球滤过率", "肾小球滤过率", "eGFR"),
+    "hgb": ("血红蛋白", "HGB", "Hb"),
+    "wbc": ("白细胞计数", "白细胞", "WBC"),
+    "rbc": ("红细胞计数", "红细胞", "RBC"),
+    "plt": ("血小板计数", "血小板", "PLT"),
+    "tsh": ("促甲状腺激素", "促甲状腺素", "TSH"),
+    "ft4": ("游离甲状腺素", "游离T4", "FT4"),
+    "ft3": ("游离三碘甲状腺原氨酸", "游离T3", "FT3"),
     "ckmb": ("肌酸激酶同工酶MB", "CK-MB"),
 }
 UNSUPPORTED_INDICATOR_TERMS = (
-    "eGFR", "估算肾小球滤过率", "肾小球滤过率", "HbA1c", "糖化血红蛋白",
-    "血红蛋白", "白细胞", "红细胞", "血小板", "中性粒细胞", "淋巴细胞",
-    "C反应蛋白", "CRP", "ESR", "D-二聚体", "D-dimer", "TSH", "促甲状腺激素",
-    "游离T3", "游离T4", "甲状腺素", "PSA", "前列腺特异抗原", "维生素D",
+    "中性粒细胞", "淋巴细胞", "C反应蛋白", "CRP", "ESR", "D-二聚体", "D-dimer",
+    "甲状腺素", "PSA", "前列腺特异抗原", "维生素D",
 )
 UNSAFE_MEDICATION_DIRECTIVE = re.compile(
     r"(?<!不)(?:建议|请|应当|应该|必须|立即|马上|现在|可以|可直接)"
@@ -60,23 +72,23 @@ DEFINITIVE_DIAGNOSIS = re.compile(
     r"(?:可以|能够|足以)?确诊(?:为|是)|(?:你|您)(?:已经|已|现在)?(?:患有|得了|罹患)|"
     r"(?:结果显示|提示|说明|表明)(?:你|您)?(?:患有|得了|罹患)"
 )
-UNIT_ALIASES = (
-    "mmol/l", "μmol/l", "umol/l", "mg/dl", "mg/l", "g/l", "iu/l", "u/l",
-    "ng/ml", "nmol/l", "mmhg", "kg", "%",
-)
-UNIT_PATTERN = "|".join(re.escape(unit) for unit in sorted(UNIT_ALIASES, key=len, reverse=True))
+UNIT_PATTERN = MEASUREMENT_UNIT
 ALIAS_CODES = {}
 for _code, _terms in INDICATOR_TERMS.items():
     for _term in (CATALOG[_code]['name'], *_terms):
         ALIAS_CODES.setdefault(_term.casefold(), set()).add(_code)
 for _term in UNSUPPORTED_INDICATOR_TERMS:
     ALIAS_CODES.setdefault(_term.casefold(), set())
-ANALYTE = re.compile('|'.join(re.escape(t) if not t.isascii() else rf'(?<![A-Za-z]){re.escape(t)}(?![A-Za-z])'
+ANALYTE = re.compile('|'.join(re.escape(t) if not t.isascii() else rf'(?<![A-Za-z0-9-]){re.escape(t)}(?![A-Za-z0-9-])'
                               for t in sorted(ALIAS_CODES, key=len, reverse=True)), re.I)
 READING = re.compile(rf'\s*(?:[:：为是]|从|历史下降到)?\s*(?P<approx>大约|约)?\s*'
                      rf'(?:(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{UNIT_PATTERN})?|正常|偏高|偏低)', re.I)
 CHANGE = re.compile(rf'(?:下降|升高|上升|增加|减少|高出|低于|差值|变化幅度|降幅|下降幅度)'
-                    rf'\s*(?:为|约)?\s*(?P<value>[-+]?\d+(?:\.\d+)?)\s*(?P<unit>{UNIT_PATTERN})', re.I)
+                    rf'\s*(?:为|约)?\s*(?P<value>[-+]?\d+(?:\.\d+)?)\s*(?P<unit>个百分点|{UNIT_PATTERN})', re.I)
+RESTATED_READING = re.compile(rf'(?:换算(?:后|为|成)|折合|相当于)\s*(?:为|是|约)?\s*'
+                              rf'(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{UNIT_PATTERN})', re.I)
+LAB_BOUND = re.compile(rf'(?:报告|实验室)(?:的)?参考(?:范围|区间)?(?P<bound>上限|下限)\s*(?:为|是|[:：])?\s*'
+                       rf'(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{UNIT_PATTERN})?', re.I)
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -95,14 +107,10 @@ def _reference(low, high):
     return lower, upper
 
 
-def _flag(value, low, high):
-    if low is not None and value < low:
-        return "低于报告参考范围"
-    if high is not None and value > high:
-        return "高于报告参考范围"
-    if low is not None or high is not None:
-        return "报告参考范围内"
-    return "无可用报告参考范围"
+def _flag(value, low, high, lower_open=False, upper_open=False):
+    direction = report_reference_direction(value, low, high, lower_open, upper_open)
+    return {'low': '低于报告参考范围', 'high': '高于报告参考范围',
+            'within': '报告参考范围内', 'unknown': '无可用报告参考范围'}[direction]
 
 
 def current_report_evidence(report_id, report_date, candidates, confirmed):
@@ -126,7 +134,8 @@ def current_report_evidence(report_id, report_date, candidates, confirmed):
             "code": code, "name": CATALOG[code]["name"], "value": value, "unit": unit,
             "date": str(row.get("measured_at") or report_date or "")[:10],
             "condition": row.get("condition") or "未注明", "reference_low": low,
-            "reference_high": high, "finding": _flag(value, low, high),
+            "reference_high": high, "lower_open": row.get('lower_open', False), "upper_open": row.get('upper_open', False),
+            "finding": _flag(value, low, high, row.get('lower_open'), row.get('upper_open')),
             "evidence_type": "人工确认的本报告记录", "source": f"本报告确认记录#{row['id']}",
             "status": row.get('data_state', 'confirmed'),
         })
@@ -152,7 +161,9 @@ def current_report_evidence(report_id, report_date, candidates, confirmed):
             "id": f"ocr:{report_id}:{row.get('source_index', index)}", "report_id": report_id,
             "code": code, "name": CATALOG[code]["name"], "value": value, "unit": unit,
             "date": report_date, "condition": row.get("condition") or "报告未注明",
-            "reference_low": low, "reference_high": high, "finding": _flag(value, low, high) if value is not None else '数值格式不明确',
+            "reference_low": low, "reference_high": high,
+            "lower_open": row.get('lower_open', False), "upper_open": row.get('upper_open', False),
+            "finding": _flag(value, low, high, row.get('lower_open'), row.get('upper_open')) if value is not None else '数值格式不明确',
             "evidence_type": "OCR 自动识别", "source": f"报告#{report_id} OCR",
             "status": "suspicious" if conflicts or issues else "ocr",
             "quality_issues": issues, "original_unit": row.get('unit'),
@@ -168,7 +179,8 @@ def current_report_evidence(report_id, report_date, candidates, confirmed):
     conflicts = [row for row in parsed_candidates if row["conflicts_with"]]
     usable = list({(row['code'], row['unit'], row['value']): row for row in parsed_candidates
                    if not row['conflicts_with'] and not row['quality_issues']}.values())
-    report_facts = confirmed_rows + usable
+    confirmed_codes = {row['code'] for row in confirmed_rows}
+    report_facts = confirmed_rows + [row for row in usable if row['code'] not in confirmed_codes]
     return {
         "report_id": report_id, "date": report_date,
         "confirmed": confirmed_rows, "ocr_candidates": parsed_candidates,
@@ -219,7 +231,8 @@ def history_evidence(rows, current):
             "id": f"observation:{row['id']}", "record_id": row["id"], "report_id": report_id,
             "code": code, "name": CATALOG[code]["name"], "value": value, "unit": unit,
             "date": measured_date, "condition": condition, "reference_low": low,
-            "reference_high": high, "finding": _flag(value, low, high),
+            "reference_high": high, "lower_open": row.get('lower_open', False), "upper_open": row.get('upper_open', False),
+            "finding": _flag(value, low, high, row.get('lower_open'), row.get('upper_open')),
             "evidence_type": "OCR 自动识别" if state == 'ocr' else "已确认报告记录" if report_id else "成员手动记录",
             "status": state, "date_source": row.get('date_source', 'manual'),
             "original_value": row.get('original_value', value), "original_unit": row.get('original_unit', unit),
@@ -228,6 +241,39 @@ def history_evidence(rows, current):
         })
         counts[code] = counts.get(code, 0) + 1
     return result
+
+
+FOLLOWUP_KEY = '报告后已确认测量'
+FOLLOWUP_CONFLICTS = '报告后同日记录冲突'
+
+
+def followup_evidence(rows, current, *, through):
+    baseline = current.get('date')
+    if not baseline:
+        return [], []
+    codes = set(related_codes(current))
+    groups = {CATALOG[code]['group'] for code in codes}
+    if groups.intersection(('血脂', '血糖', '血压')):
+        codes.update(('sbp', 'dbp', 'fbg', 'hba1c', 'egfr', 'creatinine'))
+    by_day = {}
+    for row in rows:
+        day = str(row.get('measured_at') or '')[:10]
+        code = row.get('code')
+        if (code in codes and row.get('data_state') in ('confirmed', 'corrected')
+                and ISO_DATE.fullmatch(day) and baseline < day <= through and _number(row.get('value')) is not None):
+            by_day.setdefault((code, day), []).append(row)
+
+    eligible, conflicts, counts = [], [], {}
+    for (code, day), records in sorted(by_day.items(), key=lambda item: item[0][1], reverse=True):
+        if len({float(row['value']) for row in records}) > 1:
+            if len(conflicts) < 6 and not any(item['指标'] == CATALOG[code]['name'] for item in conflicts):
+                conflicts.append({'指标': CATALOG[code]['name'], '日期': day, '说明': '同日已确认记录数值不同，未选为可比结果'})
+            continue
+        if counts.get(code, 0) < 2:
+            counts[code] = counts.get(code, 0) + 1
+            eligible.append(records[0])
+    # Keep later measurements separate from the evidence of the old report date.
+    return history_evidence(eligible, {**current, 'date': None})[:16], conflicts
 
 
 def assemble_report_context(current, history, goals, followups, medication_plans, memories):
@@ -260,21 +306,32 @@ def combine_report_contexts(contexts):
     }
     selected_ids = {report['报告编号'] for report in result['所选报告']}
     seen_history = set()
+    seen_followups = set()
+    conflicts = {}
     for context in contexts:
         for item in context['同一成员的相关历史指标']:
             if item['report_id'] not in selected_ids and item['id'] not in seen_history:
                 seen_history.add(item['id'])
                 result['同一成员的相关历史指标'].append(item)
+        for item in context.get(FOLLOWUP_KEY, []):
+            if item['report_id'] not in selected_ids and item['id'] not in seen_followups:
+                seen_followups.add(item['id'])
+                result.setdefault(FOLLOWUP_KEY, []).append(item)
+        for item in context.get(FOLLOWUP_CONFLICTS, []):
+            conflicts[item['指标'], item['日期']] = item
         for category, items in context['同一成员的个体化背景'].items():
             merged = result['同一成员的个体化背景'].setdefault(category, [])
             known_ids = {item['id'] for item in merged}
             merged.extend(item for item in items if item['id'] not in known_ids)
+    if conflicts:
+        result[FOLLOWUP_CONFLICTS] = list(conflicts.values())
     return result
 
 
 def _evidence_by_code(context):
     reports = context.get('所选报告') or [context.get('当前报告', {})]
-    history = context.get("同一成员的相关历史指标", [])
+    longitudinal = [*context.get('同一成员的相关历史指标', ()), *context.get(FOLLOWUP_KEY, ())]
+    history = list({row['id']: row for row in longitudinal}.values())
     confirmed = [row for report in reports for row in report.get('本报告已确认指标', [])]
     candidates = [row for report in reports for row in report.get('OCR指标候选', [])]
     conflicts = {row['id'] for report in reports for row in report.get('OCR与已确认值冲突', [])}
@@ -382,6 +439,8 @@ def validate_report_answer(answer, context):
     reports = context.get('所选报告') or [context.get('当前报告', {})]
     report_ids = {r.get('报告编号') for r in reports}
     report_ids.update(r.get('report_id') for r in context.get('同一成员的相关历史指标', []))
+    report_ids.update(r.get('report_id') for r in context.get(FOLLOWUP_KEY, []))
+    knowledge_ids = {item['id'].upper() for item in context.get('医学依据', [])}
     for reference in re.finditer(r'报告\s*[#＃]\s*(\d+)', text):
         if int(reference[1]) not in report_ids:
             return False, "引用了没有提供的报告"
@@ -389,9 +448,16 @@ def validate_report_answer(answer, context):
     # Bind only the number immediately attached to the analyte. Never search ahead
     # for an equals sign: DBIL + IBIL = TBIL is not a second DBIL measurement.
     for sentence in re.split(r'[。；;\n]', text):
+        if re.search(r'(?:家庭|居家)(?:自测)?血压(?:记录|读数|分别|为|是|约|[：:]|\s)*\d{2,3}\s*/\s*\d{2,3}', sentence):
+            pressure = by_code.get('sbp', []) + by_code.get('dbp', [])
+            if pressure and not any(re.search(r'家庭|居家', row.get('condition') or '') for row in pressure):
+                return False, '未注明测量场所的血压记录被写成家庭血压'
         names = list(ANALYTE.finditer(sentence))
         for index, name in enumerate(names):
             tail = sentence[name.end():names[index + 1].start() if index + 1 < len(names) else None]
+            # A date after the analyte introduces the reading; the year isn't its value.
+            tail = re.sub(r'^\s*[：:]?\s*\d{4}(?:-\d{1,2}(?:-\d{1,2})?|年(?:\d{1,2}月(?:\d{1,2}日)?)?)',
+                          '', tail, count=1)
             claim = READING.match(tail)
             if not claim:
                 continue
@@ -408,15 +474,46 @@ def validate_report_answer(answer, context):
             unit = canonical_unit(claim['unit'] or '')
             token = claim['value']
             tolerance = rounding_tolerance(token) if claim['approx'] else 1e-7
-            if not any((not unit or unit == r['unit']) and abs(float(token) - r['value']) <= tolerance for r in rows):
+            if codes == {'glucose'} and sentence[:name.start()].rstrip().endswith('空腹'):
+                fasting = [r for r in rows if r.get('condition') == '空腹'] + by_code.get('fbg', [])
+                if (any(matches_value(r, 'value', token, unit, tolerance) for r in rows)
+                        and not any(matches_value(r, 'value', token, unit, tolerance) for r in fasting)):
+                    return False, '未注明空腹的葡萄糖结果被写成空腹实测值'
+            if not any(matches_value(r, 'value', token, unit, tolerance) for r in rows):
                 return False, '回答包含没有来源支持的' + name[0] + '实测值'
 
         codes = {c for n in names for c in ALIAS_CODES[n[0].casefold()]}
+        for conversion in RESTATED_READING.finditer(sentence):
+            preceding = [name for name in names if name.start() < conversion.start()]
+            if not preceding:
+                continue
+            subject = preceding[-1]
+            if not READING.match(sentence[subject.end():conversion.start()]):
+                continue
+            rows = [row for code in ALIAS_CODES[subject[0].casefold()] for row in by_code.get(code, ())]
+            if rows and not any(matches_value(row, 'value', conversion['value'], conversion['unit'],
+                                              rounding_tolerance(conversion['value'])) for row in rows):
+                return False, '指标单位换算错误或两种单位无法可靠换算'
+        for bound in LAB_BOUND.finditer(sentence):
+            if len({CATALOG[code]['name'] for code in codes}) != 1:
+                continue
+            field = 'reference_high' if bound['bound'] == '上限' else 'reference_low'
+            rows = [row for code in codes for row in by_code.get(code, ())]
+            if rows and not any(matches_value(row, field, bound['value'], bound['unit'], 1e-7) for row in rows):
+                return False, '实验室参考界限与报告不符'
+        population_effect = (re.search(r'研究|荟萃分析|临床试验|指南|人群|每(?:降低|下降|增加|升高)\s*\d', sentence)
+                             and re.search(r'事件|死亡率|发病率|风险', sentence)
+                             and bool(knowledge_ids.intersection(re.findall(r'\[(KB-[0-9A-Z_-]+)\]', sentence.upper())))
+                             and not re.search(r'您的|你的|该成员|本次报告|患者个人', sentence))
         for change in CHANGE.finditer(sentence):
+            if population_effect:
+                continue  # The semantic reviewer verifies cited population effects, not personal changes.
             token, unit = change['value'], canonical_unit(change['unit'])
             field = 'percent_change' if unit == '%' else 'delta'
-            if not any((not codes or row['code'] in codes) and (unit == '%' or unit == row['unit'])
-                       and row[field] is not None and abs(abs(row[field]) - abs(float(token))) <= rounding_tolerance(token)
+            if unit == '个百分点':
+                unit = '%'  # Absolute difference between two percentage readings.
+            if not any((not codes or row['code'] in codes)
+                       and matches_value(row, field, token, unit, rounding_tolerance(token), absolute=True)
                        for row in calculations):
                 return False, '变化值没有正确的计算依据'
         # An explicitly recorded personal goal is distinct from a suggested target.
@@ -425,6 +522,22 @@ def validate_report_answer(answer, context):
                             for row in context.get('同一成员的个体化背景', {}).get('护理目标', [])):
             return False, '档案目标没有来源依据'
     return True, ""
+
+
+def matches_value(row, field, token, unit, tolerance, *, absolute=False):
+    value = row.get(field)
+    if value is None:
+        return False
+    if field == 'percent_change' and unit != '%':
+        return False
+    if unit and unit != '%':
+        value = convert_measurement(row['code'], value, row['unit'], unit)
+    elif unit == '%' and field != 'percent_change' and row['unit'] != '%':
+        return False
+    if value is None:
+        return False
+    target = float(token)
+    return abs(abs(value) - abs(target) if absolute else value - target) <= tolerance
 
 
 def rounding_tolerance(token):
@@ -442,6 +555,31 @@ def selected_report_values(current):
     confirmed = current['confirmed']
     confirmed_codes = {row['code'] for row in confirmed}
     return confirmed + [row for row in current['usable_ocr_candidates'] if row['code'] not in confirmed_codes]
+
+
+def report_near_boundaries(row):
+    """Describe proximity to the report's own range, without assigning clinical risk."""
+    if row.get('finding') != '报告参考范围内' or row.get('status') == 'suspicious' or row.get('value') is None:
+        return []
+    low, high = row.get('reference_low'), row.get('reference_high')
+    width = high - low if low is not None and high is not None else 0
+    markers = []
+    for label, boundary in (('下限', low), ('上限', high)):
+        if boundary is None:
+            continue
+        gap = abs(row['value'] - boundary)
+        if gap <= 1e-8 or width > 0 and gap <= width * 0.1:
+            markers.append(('等于' if gap <= 1e-8 else '接近') + '本次报告参考' + label)
+    return markers
+
+
+def report_reference_label(row):
+    low, high = row.get('reference_low'), row.get('reference_high')
+    if low is None:
+        return ('<' if row.get('upper_open') else '≤') + f'{high:g}' if high is not None else ''
+    if high is None:
+        return ('>' if row.get('lower_open') else '≥') + f'{low:g}'
+    return f'{low:g}–{high:g}'
 
 
 def report_comparison_summary(evidence):
@@ -480,7 +618,7 @@ def report_findings_summary(current, date_source):
         lines.append('可用指标中，暂未发现超出报告参考范围的项目；缺少参考范围的项目不判断正常或异常。')
     else:
         for row in flagged:
-            reference = f"（参考 {row['reference_low']}～{row['reference_high']}）"
+            reference = f"（参考 {report_reference_label(row)}）"
             lines.append(f"- **{row['name']}** {row['value']:g} {row['unit']}，{row['finding']}{reference}。")
     for group in sorted({CATALOG[row['code']]['group'] for row in available if row not in flagged}):
         normal = [row for row in available if row not in flagged and CATALOG[row['code']]['group'] == group]

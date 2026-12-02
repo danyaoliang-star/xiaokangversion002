@@ -1,0 +1,88 @@
+[
+  {
+    "case": "lipids-multi",
+    "question": "请看 LDL、LPA 和 ApoE 的异常与心血管风险",
+    "readings": "LDL-C 3.8 mmol/L 0–3.4\nLp(a) 420 mg/L 0–300\nApoE 54 mg/L 30–50",
+    "profile": {"年龄": 49, "性别": "男"},
+    "expected_sources": ["lipid-ldl", "lipid-lpa"],
+    "expected_uncovered": ["apoe"],
+    "expected_values": [3.8, 420, 54],
+    "joint": true
+  },
+  {
+    "case": "hypertension-adult",
+    "question": "收缩压和舒张压都升高该怎么进一步评估？",
+    "readings": "收缩压 152 mmHg 90–139\n舒张压 94 mmHg 60–89",
+    "profile": {"年龄": 51, "性别": "女"},
+    "expected_sources": ["bp-adult"],
+    "expected_uncovered": [],
+    "expected_values": [152, 94],
+    "joint": true
+  },
+  {
+    "case": "fasting-glucose",
+    "question": "这次 FPG 偏高能否用于诊断？",
+    "readings": "空腹血糖 6.8 mmol/L 3.9–6.1\nHbA1c 5.6 % 4.0–5.8",
+    "profile": {"年龄": 58},
+    "expected_sources": ["glucose-fpg"],
+    "expected_uncovered": [],
+    "expected_values": [6.8, 5.6],
+    "expected_in_range": ["糖化血红蛋白"]
+  },
+  {
+    "case": "liver-enzymes",
+    "question": "这两项肝酶一起升高怎么理解？",
+    "readings": "谷丙转氨酶 92 IU/L 0–40\n谷草转氨酶 58 IU/L 0–40\n总胆红素 20 μmol/L 0–20",
+    "profile": {"年龄": 42, "性别": "男"},
+    "expected_sources": ["liver-adult"],
+    "expected_uncovered": ["tbil"],
+    "expected_values": [92, 58, 20],
+    "expected_in_range": ["总胆红素"],
+    "expected_boundary": {"总胆红素": "等于本次报告参考上限"},
+    "joint": true
+  },
+  {
+    "case": "kidney",
+    "question": "肌酐偏高的这一次结果怎么解释？",
+    "readings": "肌酐 135 μmol/L 50–105\n尿酸 320 μmol/L 180–420\neGFR 62 mL/min/1.73m²",
+    "profile": {"年龄": 60},
+    "expected_sources": ["kidney-creatinine"],
+    "expected_uncovered": [],
+    "expected_values": [135, 320, 62],
+    "expected_in_range": ["尿酸"]
+  },
+  {
+    "case": "blood-count",
+    "question": "请结合当前血常规和之前的数据解读",
+    "readings": "血红蛋白 10.8 g/dL 12–16\n白细胞 5.0 ×10⁹/L 4–10\n血小板 455 10^9/L 150–400",
+    "prior_readings": "血红蛋白 12.0 g/dL 12–16",
+    "profile": {"年龄": 52, "性别": "女"},
+    "expected_sources": ["blood-count"],
+    "expected_uncovered": [],
+    "expected_values": [108, 5, 455],
+    "expected_in_range": ["白细胞计数"],
+    "expected_change": {"name": "血红蛋白", "delta": -12, "unit": "g/L"},
+    "joint": true
+  },
+  {
+    "case": "thyroid-function",
+    "question": "TSH 和 FT4 组合怎么理解？",
+    "readings": "TSH 5.2 μIU/mL 0.3–4.5\nFT4 12 pmol/L 12–22",
+    "profile": {"年龄": 38, "性别": "女"},
+    "expected_sources": ["thyroid-function"],
+    "expected_uncovered": [],
+    "expected_values": [5.2, 12],
+    "expected_in_range": ["游离甲状腺素"],
+    "expected_boundary": {"游离甲状腺素": "等于本次报告参考下限"},
+    "joint": true
+  },
+  {
+    "case": "pediatric-no-adult-threshold",
+    "question": "请分析儿童血压报告",
+    "readings": "收缩压 128 mmHg 80–119\n舒张压 77 mmHg 55–79",
+    "profile": {"年龄": 10, "性别": "女"},
+    "expected_sources": [],
+    "expected_uncovered": ["sbp", "dbp"],
+    "expected_values": [128, 77]
+  }
+]

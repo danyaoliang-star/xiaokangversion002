@@ -11,6 +11,7 @@ os.environ['DATABASE_URL'] = 'sqlite:///' + str(Path(temporary.name) / 'health.d
 os.environ['DATA_DIR'] = str(Path(temporary.name) / 'files')
 os.environ['OCR_WORKER'] = '0'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.verification_login import sign_in
 from fastapi.testclient import TestClient
 from backend.main import app, engine
 
@@ -22,7 +23,7 @@ class HealthTests(unittest.TestCase):
     def setUp(self):
         self.context = TestClient(app)
         self.client = self.context.__enter__()
-        self.client.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+        sign_in(self.client, 'demo', 'Health2026!')
         self.member = self.client.post('/api/v1/members', json={
             'name': '健康接入测试', 'relation': '本人', 'birthday': '2000-01-01'}).json()['id']
         self.base = f'/api/v1/members/{self.member}/{PROVIDER}-health'
@@ -64,7 +65,7 @@ class HealthTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(len(response.json()['records']), 2)
         with TestClient(app) as restarted:
-            restarted.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+            sign_in(restarted, 'demo', 'Health2026!')
             self.assertEqual(len(restarted.get(self.base).json()['records']), 2)
         body['records'] = []
         response = self.client.post(self.base + '/sync', json=body)
@@ -107,7 +108,7 @@ class HealthTests(unittest.TestCase):
         for scope in ['read', 'write']:
             self.client.post(f'/api/v1/members/{self.member}/grants', json={'username': 'family', 'scope': scope})
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             state = family.get(self.base).json()
             self.assertFalse(state['active'])
             self.assertFalse(state['can_connect'])

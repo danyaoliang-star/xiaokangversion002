@@ -1,4 +1,4 @@
-"""Measure report OCR and export with synthetic documents and an isolated database."""
+"""Verify recognition and export with synthetic documents and a simulated DeepSeek response."""
 
 import io
 import json
@@ -11,6 +11,7 @@ from itertools import combinations, islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
 from reportlab.pdfbase import pdfmetrics
@@ -51,14 +52,20 @@ def fixture(kind, number):
 
 def run():
     pdfmetrics.registerFont(TTFont('FixtureCJK', str(FONT)))
+    from backend.verification_login import sign_in
     from fastapi.testclient import TestClient
     from backend import main
+    from backend.report_vision_ocr import ReportPage, VISION_DESTINATION
 
     def upload(client, root, data):
-        filename, content, _, _ = data
-        response = client.post(root + '/reports', files={'file': (filename, content)})
-        response.raise_for_status()
-        assert main.process_next_report()
+        filename, content, day, expected = data
+        page = ReportPage.model_validate({'dates': [f'报告日期：{day}'], 'rows': [
+            {'name': name, 'value': f'{value:.2f}', 'unit': unit, 'reference': reference}
+            for name, value, unit, reference in expected]})
+        with patch('backend.main.vision_ocr_key', return_value='fixture'), patch('backend.report_vision_ocr._read_page', return_value=page):
+            response = client.post(root + '/reports', data={'ocr_destination': VISION_DESTINATION}, files={'file': (filename, content)})
+            response.raise_for_status()
+            assert main.process_next_report()
         identifier = response.json()['id']
         report = client.get(f'{root}/reports/{identifier}')
         report.raise_for_status()
@@ -68,7 +75,7 @@ def run():
         return any(f'{shown} {unit}' in text for shown in (f'{value:g}', f'{value:.2f}'))
 
     with TestClient(main.app) as client:
-        client.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'}).raise_for_status()
+        sign_in(client, 'demo', 'Health2026!').raise_for_status()
         response = client.post('/api/v1/members', json={'name': '合成验收成员', 'relation': '本人', 'birthday': '1980-01-01', 'note': ''})
         response.raise_for_status()
         root = f"/api/v1/members/{response.json()['id']}"
@@ -141,7 +148,7 @@ def run():
                 finally:
                     page.close()
         assert all(f'#{identifier}' in extracted for identifier in ids) and '2025-01-10' not in extracted
-        print(json.dumps({'ocr_counts': counts, 'denominators_per_format': {'name': 20, 'value': 20, 'unit': 20, 'date': 10},
+        print(json.dumps({'mock_ocr_counts': counts, 'denominators_per_format': {'name': 20, 'value': 20, 'unit': 20, 'date': 10},
                           'source_verified_local_summaries': [checked, 20], 'sample_seconds': round(duration, 2),
                           'two_reports_upload_confirm_export_seconds': round(elapsed, 2)}, ensure_ascii=True))
     main.engine.dispose()

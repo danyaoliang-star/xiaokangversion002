@@ -10,8 +10,10 @@ async function verify(page) {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(base)
-  await page.getByRole('button', { name: '登录', exact: true }).click()
-  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '计划', exact: true }).click()
+  const navigation = page.getByRole('navigation', { name: '主导航' })
+  if (!(await navigation.isVisible())) console.log('请在打开的页面完成登录和验证码，等待最多 2 分钟。')
+  await navigation.waitFor({ timeout: 120000 })
+  await navigation.getByRole('button', { name: '计划', exact: true }).click()
   const center = page.getByRole('region', { name: '生活计划', exact: true })
   const firstTitle = await center.locator('.plan-task h3').first().textContent()
   const checked = center.locator('.plan-task').filter({ has: page.getByRole('heading', { name: firstTitle, exact: true }) })
@@ -138,9 +140,10 @@ async function verify(page) {
     finally { await browser.close() }
     return
   }
-  const browser = await chromium.launch({ channel: 'msedge', headless: true })
+  const browser = await chromium.launch({ channel: 'msedge', headless: !!process.env.PLAN_TEST_STORAGE_STATE })
   try {
-    const page = await browser.newPage({ viewport: { width: 390, height: 780 }, timezoneId: 'Asia/Shanghai',
+    const page = await browser.newPage({ storageState: process.env.PLAN_TEST_STORAGE_STATE,
+      viewport: { width: 390, height: 780 }, timezoneId: 'Asia/Shanghai',
       userAgent: 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/133.0.0.0 Mobile Safari/537.36 JiaheAndroid/0.3' })
     await verify(page)
     console.log('Plan UI passed: check-in, history, calendar, weekly, wizard, member isolation, 320–390 px and short viewport')

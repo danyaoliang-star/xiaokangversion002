@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 @MainActor
@@ -20,6 +21,11 @@ struct LoginView: View {
     @State private var server = ""
     @State private var username = ""
     @State private var password = ""
+    @State private var captchaCode = ""
+    @State private var challenge: LoginChallenge?
+    @State private var captchaImage: UIImage?
+    @State private var challengeLoading = false
+    @State private var challengeError: String?
     @State private var connectionSettings = false
     var body: some View {
         ScrollView {
@@ -34,6 +40,8 @@ struct LoginView: View {
                         DisclosureGroup("服务器设置", isExpanded: $connectionSettings) {
                             VStack(alignment: .leading, spacing: 9) {
                                 TextField("家和服务地址（https://…）", text: $server).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.URL)
+                                    .disabled(store.busy)
+                                    .onChange(of: server) { _ in clearChallenge() }
                                 Text("首次连接时填写部署者提供的服务地址，用于同步档案数据。").font(.caption).foregroundStyle(.secondary)
                             }.padding(.top, 8)
                         }
@@ -41,22 +49,73 @@ struct LoginView: View {
                         TextField("账号", text: $username).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
                         Divider()
                         SecureField("密码", text: $password).textContentType(.password)
+                        Divider()
+                        HStack {
+                            TextField("验证码", text: $captchaCode)
+                                .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                                .disabled(store.busy || captchaImage == nil)
+                            if let captchaImage {
+                                Image(uiImage: captchaImage).accessibilityLabel("图形验证码")
+                            }
+                        }
+                        Button(challengeLoading ? "正在获取验证码…" : (captchaImage == nil ? "获取验证码" : "换一张验证码")) {
+                            Task { await refreshChallenge() }
+                        }.disabled(server.isEmpty || store.busy || challengeLoading)
+                        InlineError(message: challengeError)
                         InlineError(message: store.error)
                         BusyButton(title: "登录", busy: store.busy) {
-                            Task { await store.login(server: server, username: username, password: password); password = "" }
-                        }.disabled(server.isEmpty || username.isEmpty || password.isEmpty)
+                            guard let challenge else { return }
+                            let entered = captchaCode
+                            clearChallenge()
+                            Task {
+                                await store.login(server: server, username: username, password: password,
+                                    captchaID: challenge.id, captchaCode: entered)
+                                if store.account == nil { await refreshChallenge() }
+                            }
+                        }.disabled(server.isEmpty || username.isEmpty || password.isEmpty || captchaImage == nil || captchaCode.count != 5)
                     }
                 }
                 Text("健康数据仅在你主动同意后读取。服务地址由部署者提供，数据将保存到该服务。")
                     .font(.footnote).foregroundStyle(.secondary)
                 #if DEBUG
                 DisclosureGroup("本地开发说明") {
-                    Text("电脑启动后端后，请填写电脑的局域网地址，例如 http://192.168.1.10:8000。手机上的 127.0.0.1 指向手机自身。演示账号 demo / Health2026!，请勿用于生产。")
+                    Text("电脑启动后端后，请填写电脑的局域网地址，例如 http://192.168.1.10:8000。手机上的 127.0.0.1 指向手机自身。")
                         .font(.caption).foregroundStyle(.secondary).padding(.top, 8)
                 }
                 #endif
             }.padding(24)
-        }.appBackground().onAppear { server = store.savedServer; connectionSettings = server.isEmpty }
+        }.appBackground().task {
+            server = store.savedServer
+            connectionSettings = server.isEmpty
+            if !server.isEmpty { await refreshChallenge() }
+        }
+    }
+
+    private func clearChallenge() {
+        challenge = nil
+        captchaImage = nil
+        captchaCode = ""
+        challengeError = nil
+    }
+
+    private func refreshChallenge() async {
+        guard !challengeLoading, !store.busy else { return }
+        let address = server
+        clearChallenge()
+        challengeLoading = true
+        defer { challengeLoading = false }
+        do {
+            let result = try await store.requestLoginChallenge(server: address)
+            guard server == address else { return }
+            guard let payload = result.image.split(separator: ",", maxSplits: 1).last,
+                  let data = Data(base64Encoded: String(payload)), let image = UIImage(data: data) else {
+                throw ClientError.invalidResponse
+            }
+            challenge = result
+            captchaImage = image
+        } catch {
+            if server == address && !Task.isCancelled { challengeError = error.localizedDescription }
+        }
     }
 }
 

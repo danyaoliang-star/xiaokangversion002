@@ -37,6 +37,11 @@ body{
   color:#17123f;
   flex:1
 }
+.topbar .page-back{
+  flex:0 0 44px;
+  min-height:44px;
+  padding:0
+}
 .topbar .topbar-right{
   max-width:160px
 }
@@ -269,20 +274,25 @@ body{
   color:#15113f;
   flex-shrink:0
 }
-.chat-composer input{
+.chat-composer textarea{
   border:0;
   background:transparent;
   outline:0;
   flex:1;
   width:0;
   padding:9px 0;
+  font:inherit;
   font-size:15px;
+  line-height:20px;
+  resize:none;
+  field-sizing:content;
+  max-height:116px;
   color:#17123f
 }
-.chat-composer input::placeholder{
+.chat-composer textarea::placeholder{
   color:#acaac2
 }
-.chat-composer input:focus{
+.chat-composer textarea:focus{
   outline:0
 }
 .composer-plus{
@@ -784,56 +794,6 @@ td b{
 }
 .form-row{
   grid-template-columns:1fr
-}
-.login-shell{
-  max-width:520px;
-  margin:auto;
-  min-height:100dvh;
-  display:block;
-  background:#efeffb
-}
-.login-intro{
-  padding:40px 30px 20px;
-  min-height:270px;
-  background:transparent
-}
-.login-intro .brand{
-  color:#494564
-}
-.login-intro .brand span{
-  color:#7b7893
-}
-.login-intro h1{
-  font-size:28px;
-  color:#494564;
-  margin:30px 0 0
-}
-.login-intro p:not(.eyebrow),.login-intro small{
-  display:none
-}
-.login-card{
-  width:auto;
-  padding:20px 30px 35px;
-  margin:0;
-  gap:20px
-}
-.login-card h2{
-  font-size:23px;
-  color:#494564
-}
-.login-card input{
-  border-color:#d5d4f1
-}
-.login-card .primary{
-  background:#2874df
-}
-.login-card .demo-credentials{
-  background:#e0dff4;
-  border-color:#cecdee;
-  color:#7b7893
-}
-.login-card .demo-credentials b{
-  color:#494564
 }
 @media(min-width:600px){
   .app-shell{

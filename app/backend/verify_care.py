@@ -12,6 +12,7 @@ os.environ['DATABASE_URL'] = 'sqlite:///' + str(Path(temporary.name) / 'care.db'
 os.environ['DATA_DIR'] = str(Path(temporary.name) / 'files')
 os.environ['OCR_WORKER'] = '0'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.verification_login import sign_in
 from fastapi.testclient import TestClient
 from backend.main import app, engine
 
@@ -20,7 +21,7 @@ class CareTests(unittest.TestCase):
     def setUp(self):
         self.context = TestClient(app)
         self.client = self.context.__enter__()
-        self.client.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+        sign_in(self.client, 'demo', 'Health2026!')
         self.member = self.client.post('/api/v1/members', json={
             'name': '目标与复查测试', 'relation': '本人', 'birthday': '1990-01-01'}).json()['id']
         self.base = f'/api/v1/members/{self.member}/care'
@@ -59,7 +60,7 @@ class CareTests(unittest.TestCase):
         other = self.client.post('/api/v1/members', json={'name': '另一成员', 'relation': '家人', 'birthday': '1991-01-01'}).json()['id']
         self.assertEqual(self.client.put(f'/api/v1/members/{other}/care/goals/{row["id"]}', json={**body, 'revision': 2}).status_code, 404)
         with TestClient(app) as restarted:
-            restarted.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'})
+            sign_in(restarted, 'demo', 'Health2026!')
             self.assertEqual(restarted.get(self.base).json()['goals'][0]['high'], 2)
 
     def test_followup_reminders_complete_and_reopen(self):
@@ -83,7 +84,7 @@ class CareTests(unittest.TestCase):
     def test_read_and_write_grants_are_checked_independently(self):
         grants = f'/api/v1/members/{self.member}/grants'
         with TestClient(app) as family:
-            family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'})
+            sign_in(family, 'family', 'Health2026!')
             self.assertEqual(family.get(self.base).status_code, 403)
             self.client.post(grants, json={'username': 'family', 'scope': 'read'})
             read = next(row for row in self.client.get(grants).json() if row['scope'] == 'read')

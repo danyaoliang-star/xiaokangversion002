@@ -1,6 +1,11 @@
 import Foundation
 import SwiftUI
 
+struct LoginChallenge: Decodable {
+    let id: String
+    let image: String
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published private(set) var account: Account?
@@ -18,18 +23,28 @@ final class AppStore: ObservableObject {
     func requireAPI() throws -> APIClient { guard let api = api else { throw ClientError.expired }; return api }
     func isCurrent(_ context: UUID) -> Bool { generation == context && account != nil }
     func select(_ member: Member) { guard selectedID != member.id else { return }; selectedID = member.id; generation = UUID() }
-    func login(server: String, username: String, password: String) async {
-        guard !busy else { return }; busy = true; error = nil
-        defer { busy = false }
+    private func loginServerURL(_ server: String) throws -> URL {
         #if DEBUG
         let allowHTTP = true
         #else
         let allowHTTP = false
         #endif
-        guard let url = ServerAddress.parse(server, allowLocalHTTP: allowHTTP) else { error = ClientError.invalidServer.localizedDescription; return }
+        guard let url = ServerAddress.parse(server, allowLocalHTTP: allowHTTP) else { throw ClientError.invalidServer }
+        return url
+    }
+    func requestLoginChallenge(server: String) async throws -> LoginChallenge {
+        let client = clientFactory(try loginServerURL(server))
+        defer { client.invalidate() }
+        return try await client.request("/login-challenges", method: "POST")
+    }
+    func login(server: String, username: String, password: String, captchaID: String, captchaCode: String) async {
+        guard !busy else { return }; busy = true; error = nil
+        defer { busy = false }
+        guard let url = try? loginServerURL(server) else { error = ClientError.invalidServer.localizedDescription; return }
         let client = clientFactory(url)
         do {
-            let user: Account = try await client.request("/sessions", method: "POST", body: ["username": username, "password": password])
+            let user: Account = try await client.request("/sessions", method: "POST", body: ["username": username, "password": password,
+                "captcha_id": captchaID, "captcha_code": captchaCode])
             let people: [Member] = try await client.request("/members")
             let indicators: [String: Indicator] = try await client.request("/catalog")
             api?.invalidate(); api = client

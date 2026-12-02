@@ -41,13 +41,32 @@ try {
         foreach ($line in Get-Content -LiteralPath '.env' -Encoding UTF8) {
             if ($line -match '^\s*(OPENAI_API_KEY|OPENAI_MODEL|OPENAI_API_BASE|ASSISTANT_API_KEY|ASSISTANT_MODEL|ASSISTANT_API_BASE)\s*=(.*)$') {
                 [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2].Trim().Trim('"').Trim("'"), 'Process')
+            } elseif ($line -match '^\s*(DATABASE_URL|JIAHE_MYSQL_SERVER|JIAHE_MYSQL_CONFIG|KNOWLEDGE_TOP_K|KNOWLEDGE_LOG|KNOWLEDGE_DEBUG|KNOWLEDGE_EMBEDDING_MODEL|KNOWLEDGE_MODEL_CACHE|KNOWLEDGE_SOURCE_DIR|KNOWLEDGE_VECTOR_MIN_SCORE)\s*=(.*)$' -and
+                -not [Environment]::GetEnvironmentVariable($Matches[1], 'Process')) {
+                [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2].Trim().Trim('"').Trim("'"), 'Process')
+            }
+        }
+    }
+    if ($env:JIAHE_MYSQL_SERVER -and $env:JIAHE_MYSQL_CONFIG -and
+        $env:DATABASE_URL -match '^mysql\+pymysql://[^/]+@127\.0\.0\.1:(\d+)/') {
+        $mysqlPort = [int]$Matches[1]
+        if (-not (Get-NetTCPConnection -State Listen -LocalPort $mysqlPort -ErrorAction SilentlyContinue)) {
+            $mysqlServer = Start-Process -FilePath $env:JIAHE_MYSQL_SERVER -WindowStyle Hidden -PassThru `
+                -ArgumentList ('"--defaults-file=' + $env:JIAHE_MYSQL_CONFIG + '"')
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                if (Get-NetTCPConnection -State Listen -LocalPort $mysqlPort -ErrorAction SilentlyContinue) { break }
+                if ($mysqlServer.HasExited) { throw 'The project MySQL process exited during startup.' }
+                Start-Sleep -Milliseconds 500
+            }
+            if (-not (Get-NetTCPConnection -State Listen -LocalPort $mysqlPort -ErrorAction SilentlyContinue)) {
+                throw "The project MySQL server is not listening on port $mysqlPort."
             }
         }
     }
     $nativePython = Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'
     if (-not (Test-Path -LiteralPath $nativePython)) { $nativePython = (Get-Command python -ErrorAction Stop).Source }
     $env:PYTHONPATH = Join-Path $PSScriptRoot '.runtime'
-    & $nativePython -c "import importlib.util as u, sys; sys.exit(0 if all(u.find_spec(m) for m in ['fastapi', 'sqlalchemy', 'rapidocr_onnxruntime', 'reportlab']) else 1)"
+    & $nativePython -c "import importlib.util as u, sys; sys.exit(0 if all(u.find_spec(m) for m in ['fastapi', 'sqlalchemy', 'PIL', 'pypdfium2', 'httpx', 'multipart', 'reportlab', 'pymysql', 'cryptography', 'fastembed']) else 1)"
     if ($LASTEXITCODE -ne 0) {
         & $nativePython -m pip install --target .runtime -r backend/requirements.txt
         if ($LASTEXITCODE -ne 0) { throw 'Backend dependency installation failed.' }

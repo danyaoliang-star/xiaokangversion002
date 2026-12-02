@@ -1,10 +1,13 @@
 package cn.jiahe.health
 
+import android.graphics.BitmapFactory
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +21,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -111,6 +115,15 @@ class MainActivity : ComponentActivity() {
 @Composable fun Login(store: HealthStore) {
     var username by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }
     var settings by remember { mutableStateOf(true) }
+    var captchaCode by remember { mutableStateOf("") }
+    val challenge = store.loginChallenge
+    val captchaImage = remember(challenge) {
+        runCatching {
+            val bytes = Base64.decode(challenge?.s("image").orEmpty().substringAfter(','), Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    LaunchedEffect(Unit) { if (store.loginChallenge == null) store.loadLoginChallenge() }
     Page {
         Spacer(Modifier.height(44.dp)); Text("家和", fontSize = 42.sp, fontWeight = FontWeight.Bold, color = Green)
         Text("把家人的健康，放在心上。", fontSize = 20.sp); Spacer(Modifier.height(20.dp))
@@ -118,9 +131,24 @@ class MainActivity : ComponentActivity() {
             Title("欢迎回来")
             Input("账号", username) { username = it }; OutlinedTextField(password, { password = it }, label = { Text("密码") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
             TextButton(onClick = { settings = !settings }) { Text("服务器设置") }
-            if (settings) { Input("家和服务根地址", store.server) { store.server = it }; Hint("模拟器访问本机：10.0.2.2:8000；安卓手机填写电脑的局域网 IP。") }
+            if (settings) {
+                OutlinedTextField(store.server, { store.changeLoginServer(it); captchaCode = "" },
+                    label = { Text("家和服务根地址") }, enabled = !store.busy,
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Hint("模拟器访问本机：10.0.2.2:8000；安卓手机填写电脑的局域网 IP。")
+            }
+            if (captchaImage != null) Image(captchaImage, contentDescription = "图形验证码",
+                modifier = Modifier.size(width = 150.dp, height = 50.dp))
+            TextButton(onClick = { captchaCode = ""; store.loadLoginChallenge() }, enabled = !store.busy && !store.challengeLoading) {
+                Text(if (store.challengeLoading) "正在获取验证码…" else if (captchaImage != null) "换一张验证码" else "获取验证码")
+            }
+            OutlinedTextField(captchaCode, { captchaCode = it.take(5) }, label = { Text("验证码") },
+                enabled = !store.busy && captchaImage != null, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            store.challengeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             store.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Button(onClick = { store.login(username.trim(), password); password = "" }, enabled = !store.busy && username.isNotBlank() && password.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (store.busy) "正在登录…" else "登录") }
+            Button(onClick = { store.login(username.trim(), password, captchaCode); captchaCode = "" },
+                enabled = !store.busy && captchaImage != null && captchaCode.length == 5 && username.isNotBlank() && password.isNotBlank(),
+                modifier = Modifier.fillMaxWidth()) { Text(if (store.busy) "正在登录…" else "登录") }
         }
         Hint("账号与原系统共用，已有档案、报告和计划会继续保留。")
     }

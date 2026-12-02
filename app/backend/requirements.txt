@@ -2,9 +2,10 @@ fastapi>=0.115,<1
 uvicorn>=0.34,<1
 sqlalchemy>=2.0,<3
 python-multipart>=0.0.20
-pymysql>=1.1
+pymysql[rsa]>=1.1
 httpx>=0.28
-rapidocr-onnxruntime==1.4.4
-Pillow>=10
+anyio>=4.1,<5
+Pillow>=10.1
 pypdfium2>=4
 reportlab>=4,<5
+fastembed>=0.7,<1

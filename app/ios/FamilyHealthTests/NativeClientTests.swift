@@ -113,7 +113,8 @@ final class NativeClientTests: XCTestCase {
             return APIClient(server: url, session: URLSession(configuration: configuration))
         })
         try await capture(LoginView().environmentObject(store), name: "01-native-login")
-        await store.login(server: "https://native-preview.invalid", username: "demo", password: "synthetic-preview-password")
+        await store.login(server: "https://native-preview.invalid", username: "demo", password: "synthetic-preview-password",
+            captchaID: "synthetic-challenge", captchaCode: "ACD23")
         let member = try XCTUnwrap(store.member)
         XCTAssertNotNil(store.account)
         for (tab, name) in [(0, "02-native-chat"), (1, "03-native-health"), (2, "04-native-plans"), (3, "05-native-account")] {

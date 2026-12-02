@@ -53,6 +53,7 @@ const shortcuts = computed(() => [
         <button v-if="hasInsight" class="health-link" @click="emit('navigate', '健康洞察')">查看详细分析 <ArrowUpRight :size="16" /></button>
         <button v-else class="health-link" @click="canWrite && !hasReport ? emit('upload') : emit('navigate', '病历夹')">{{ canWrite && !hasReport ? '上传体检报告' : '查看体检报告' }} <ArrowUpRight :size="16" /></button>
       </div>
+      <small v-if="!hasInsight && canWrite && !hasReport" class="muted">报告原图将上传至云端识别。</small>
     </section>
     <section v-if="canRead">
       <div class="health-group-heading"><h2>健康指标</h2><button class="health-link" @click="emit('navigate', '全部指标')">查看全部指标 <ChevronRight :size="15" /></button></div>

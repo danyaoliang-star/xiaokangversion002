@@ -7,6 +7,8 @@ import type { EChartsType } from 'echarts/core'
 import { HeartPulse, LayoutDashboard, Users, FolderHeart, Activity, CalendarCheck, Plus, ArrowUpRight, ChevronDown, ChevronRight, LogOut, FileText, X, Check, Upload, ShieldCheck } from 'lucide-vue-next'
 import { MessageCircle, UserRound, Menu, ArrowLeft, Settings, History, SlidersHorizontal } from 'lucide-vue-next'
 import XiaokangChat from './components/XiaokangChat.vue'
+import RagDebug from './components/RagDebug.vue'
+import LoginPage from './components/LoginPage.vue'
 import RecordReports from './components/RecordReports.vue'
 import MedicalFolder, { type MedicalReport } from './components/MedicalFolder.vue'
 import MyAccount from './components/MyAccount.vue'
@@ -27,7 +29,9 @@ import { clinicalDay, comparable, defaultMetrics, knownCondition, metricName, ob
 type Member = { id: number; name: string; relation: string; birthday: string; note: string; scopes: string[] }
 type Report = MedicalReport
 const user = ref<{ name: string; username: string } | null>(null)
-const loginForm = ref({ username: 'demo', password: 'Health2026!' })
+const checkingSession = ref(true)
+const signingIn = ref(false)
+const loginError = ref<{ message: string; field?: 'credentials' | 'captcha' }>()
 const members = ref<Member[]>([])
 const memberId = ref(0)
 const member = computed(() => members.value.find(m => m.id === memberId.value))
@@ -55,6 +59,25 @@ const healthSecondary = computed(() => ['全部指标', '指标详情', '健康�
 const mainElement = ref<HTMLElement>()
 const drawer = ref(false)
 const memberPicker = ref(false)
+type MainTab = '小康' | '健康' | '计划' | '我的'
+type ParentPage = { page: string; tab: MainTab; scrollTop: number }
+const parentPages = ref<ParentPage[]>([])
+const parentPage = computed(() => parentPages.value.at(-1))
+const pageTab = computed<MainTab>(() => {
+  if (page.value === '小康') return '小康'
+  if (page.value === '生活计划') return '计划'
+  return ['我的', '家庭成员', '健康档案', '设置', '家庭对照', '健康记忆', 'RAG 检索调试'].includes(page.value) ? '我的' : '健康'
+})
+const bottomTab = computed(() => parentPage.value?.tab ?? pageTab.value)
+const backTarget = computed(() => {
+  if (parentPage.value) return parentPage.value.page
+  if (page.value === '指标详情') return '全部指标'
+  if (page.value === '健康记忆') return '健康档案'
+  if (page.value === 'RAG 检索调试') return '设置'
+  if (['健康档案', '设置', '家庭成员', '家庭对照'].includes(page.value)) return '我的'
+  if (healthSecondary.value || ['病历夹', '健康记录', '慢病跟踪'].includes(page.value)) return '健康总览'
+  return undefined
+})
 const showMemberSwitcher = computed(() => !['小康', '我的', '设置', '家庭成员', '家庭对照', '生活计划'].includes(page.value))
 function addMember() {
   drawer.value = false
@@ -73,22 +96,15 @@ async function selectMember(id: number) {
   error.value = ''
   await loadMember()
 }
-const archiveChild = ref('')
-const settingsOrigin = ref('我的')
-const inArchive = computed(() => archiveChild.value === page.value)
-const bottomTab = computed(() => inArchive.value ? '我的' : page.value === '小康' ? '小康' : page.value === '生活计划' ? '计划' : ['我的', '家庭成员', '健康档案', '设置', '家庭对照', '健康记忆'].includes(page.value) ? '我的' : '健康')
-const backTarget = computed(() => page.value === '设置' ? settingsOrigin.value : inArchive.value || page.value === '健康记忆' ? '健康档案' : '我的')
-function navigateArchiveLink(target: string) {
-  if (target !== page.value && medicalFolder.value?.confirmLeavingReview(() => navigateArchiveLink(target))) return
-  const fromArchive = page.value === '健康档案' || inArchive.value
-  navigate(target)
-  if (fromArchive) archiveChild.value = target
+function openLinkedPage(target: string) {
+  if (target === '生活计划' || target === '健康总览') navigate(target)
+  else openSubpage(target)
 }
 async function openFamilyRecords(id: number, code: string) {
   await selectMember(id)
   if (memberId.value !== id) return
   filterCode.value = code
-  navigate(code ? '健康记录' : '病历夹')
+  openSubpage(code ? '健康记录' : '病历夹')
 }
 function editMember() {
   if (!member.value) return
@@ -109,34 +125,43 @@ async function logout() {
 }
 function navigate(target: string) {
   if (target !== page.value && medicalFolder.value?.confirmLeavingReview(() => navigate(target))) return
-  if (target === '设置' && page.value !== '设置') settingsOrigin.value = healthLanding.value ? page.value : '我的'
-  archiveChild.value = ''
-  openedReport.value = null
+  parentPages.value = []
+  showPage(target)
+}
+function openSubpage(target: string, reportId: number | null = null) {
+  if (target === page.value) {
+    showPage(target, 0, reportId)
+    return
+  }
+  if (medicalFolder.value?.confirmLeavingReview(() => openSubpage(target, reportId))) return
+  parentPages.value.push({ page: page.value, tab: bottomTab.value, scrollTop: mainElement.value?.scrollTop ?? 0 })
+  showPage(target, 0, reportId)
+}
+function showPage(target: string, scrollTop = 0, reportId: number | null = null) {
+  openedReport.value = reportId
   page.value = target
   drawer.value = false
   memberPicker.value = false
   error.value = ''
-  nextTick(() => mainElement.value?.scrollTo({ top: 0, behavior: 'auto' }))
+  nextTick(() => mainElement.value?.scrollTo({ top: scrollTop, behavior: 'instant' }))
 }
-function handleAndroidBack() {
+function handleBack() {
   const dialog = Array.from(document.querySelectorAll<HTMLDialogElement>('dialog[open]')).at(-1)
   if (dialog) {
     if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close()
     return true
   }
-  if (medicalFolder.value?.handleBack()) return true
   if (memberPicker.value || drawer.value || modal.value) {
     memberPicker.value = false
     drawer.value = false
     if (!busy.value) modal.value = ''
     return true
   }
-  if (!user.value) return false
-  if (inArchive.value || ['健康档案', '设置', '健康记忆'].includes(page.value)) navigate(backTarget.value)
-  else if (page.value === '指标详情') navigate('全部指标')
-  else if (healthSecondary.value || ['病历夹', '健康记录'].includes(page.value)) navigate('健康总览')
-  else if (['家庭成员', '家庭对照'].includes(page.value)) navigate('我的')
-  else return false
+  if (medicalFolder.value?.handleBack()) return true
+  if (!user.value || !backTarget.value) return false
+  const parent = parentPages.value.pop()
+  if (parent) showPage(parent.page, parent.scrollTop)
+  else navigate(backTarget.value)
   return true
 }
 const pages = [
@@ -293,11 +318,10 @@ function openMetric(code: string) {
   detailMetric.value = code
   selectedCode.value = code === 'bp' ? (observations.value.some(row => row.code === 'sbp') || !observations.value.some(row => row.code === 'dbp') ? 'sbp' : 'dbp') : code
   condition.value = conditions.value[0] || ''
-  navigate('指标详情')
+  openSubpage('指标详情')
 }
 function openHealthReport(id: number) {
-  navigate('病历夹')
-  openedReport.value = id
+  openSubpage('病历夹', id)
 }
 function range(low: number | null, high: number | null) {
   return [low !== null ? '≥ ' + low : '', high !== null ? '≤ ' + high : ''].filter(Boolean).join(' · ')
@@ -316,7 +340,7 @@ const summary = computed(() => {
 function emptyRecord() {
   return { code: 'ldl', value: '', measured_at: today.value + 'T08:00', condition: '空腹', ref_low: '', ref_high: '', note: '', report_id: '' }
 }
-async function api(path: string, options: RequestInit = {}) {
+async function apiResponse(path: string, options: RequestInit = {}) {
   const response = await fetch('/api/v1' + path, {
     ...options,
     headers: options.body instanceof FormData ? options.headers : { 'Content-Type': 'application/json', ...options.headers },
@@ -331,7 +355,10 @@ async function api(path: string, options: RequestInit = {}) {
     }
     throw Object.assign(new Error(typeof body.detail === 'string' ? body.detail : '提交内容有误，请检查必填字段和数值范围'), { status: response.status })
   }
-  return response.json()
+  return response
+}
+async function api(path: string, options: RequestInit = {}) {
+  return (await apiResponse(path, options)).json()
 }
 async function action(task: () => Promise<void>) {
   busy.value = true
@@ -340,11 +367,42 @@ async function action(task: () => Promise<void>) {
   try { await task() } catch (e) { error.value = (e as Error).message }
   finally { busy.value = false }
 }
-async function login() {
-  await action(async () => {
-    user.value = await api('/sessions', { method: 'POST', body: JSON.stringify(loginForm.value) })
-    await initialize()
-  })
+async function sessionRequest(path: '/me' | '/sessions' | '/login-challenges', options: RequestInit = {}) {
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 8000)
+  try {
+    return await api(path, { ...options, signal: controller.signal })
+  } finally {
+    window.clearTimeout(timeout)
+  }
+}
+function clearLoginError() {
+  loginError.value = undefined
+}
+function showLoginError(cause: unknown) {
+  const failure = cause as Error & { status?: number }
+  if (failure.status === 401) loginError.value = { field: 'credentials', message: '账号或密码错误，请核对后重试。' }
+  else if (failure.status === 400) loginError.value = { field: 'captcha', message: failure.message }
+  else if (failure.name === 'AbortError') loginError.value = { message: '服务器响应超时，请检查连接后重试。' }
+  else if (failure instanceof TypeError) loginError.value = { message: '无法连接服务器，请确认服务已启动后重试。' }
+  else loginError.value = { message: '登录服务暂时不可用，请稍后重试。' }
+}
+function requestLoginChallenge(): Promise<{ id: string; image: string }> {
+  return sessionRequest('/login-challenges', { method: 'POST' })
+}
+async function login(credentials: { username: string; password: string; captcha_id: string; captcha_code: string }) {
+  if (checkingSession.value || signingIn.value) return
+  clearLoginError()
+  signingIn.value = true
+  try {
+    user.value = await sessionRequest('/sessions', { method: 'POST', body: JSON.stringify(credentials) })
+  } catch (cause) {
+    showLoginError(cause)
+    return
+  } finally {
+    signingIn.value = false
+  }
+  await action(initialize)
 }
 async function initialize() {
   catalog.value = await api('/catalog')
@@ -471,7 +529,9 @@ async function upload(event: Event) {
     let reused = 0
     try {
       for (const file of files) {
-        const form = new FormData(); form.append('file', file)
+        const form = new FormData()
+        form.append('file', file)
+        form.append('ocr_destination', 'https://api.deepseek.com')
         if (user.value !== account) break
         const result = await api(`/members/${owner.id}/reports`, { method: 'POST', body: form })
         if (result.duplicate) reused++
@@ -480,10 +540,10 @@ async function upload(event: Event) {
     } finally {
       uploadProgress.value = ''
       if (user.value === account) {
-        if (saved || reused) notice.value = [saved ? `已为${owner.name}归档 ${saved} 份新报告，正在本地识别` : '', reused ? `${owner.name}的 ${reused} 份报告已存在` : ''].filter(Boolean).join('；')
+        if (saved || reused) notice.value = [saved ? `已为${owner.name}归档 ${saved} 份新报告，等待 DeepSeek 识别` : '', reused ? `${owner.name}的 ${reused} 份报告已存在` : ''].filter(Boolean).join('；')
         if (memberId.value === owner.id) {
           await refreshReports().catch(() => { /* Keep the upload receipt if a refresh fails. */ })
-          if (user.value === account && memberId.value === owner.id) navigateArchiveLink('病历夹')
+          if (user.value === account && memberId.value === owner.id) openSubpage('病历夹')
         }
       }
     }
@@ -512,7 +572,7 @@ async function viewImportedTrend(code: string, measurementCondition: string) {
   selectedCode.value = code
   await nextTick()
   condition.value = measurementCondition
-  navigateArchiveLink('慢病跟踪')
+  openSubpage('慢病跟踪')
 }
 async function checkin(plan: Plan, state: string, day = today.value) {
   if (busy.value || !canWrite.value) return
@@ -540,7 +600,7 @@ async function viewCareTrend(code: string, measurementCondition?: string) {
   selectedCode.value = code
   await nextTick()
   if (measurementCondition) condition.value = measurementCondition
-  navigateArchiveLink('慢病跟踪')
+  openSubpage('慢病跟踪')
 }
 async function saveGrant() {
   await action(async () => {
@@ -586,7 +646,7 @@ async function renderChart() {
 watch(selectedCode, () => { condition.value = conditions.value[0] || '' })
 watch([page, trend, loading], renderChart, { deep: true })
 onMounted(async () => {
-  window.jiaheHandleBack = handleAndroidBack
+  window.jiaheHandleBack = handleBack
   clockTimer = setInterval(() => { clock.value = new Date() }, 30000)
   reportPoll = setInterval(() => {
     if (user.value && reports.value.some(report => ['queued', 'processing', 'analyzing'].includes(report.ocr_status))) {
@@ -595,7 +655,14 @@ onMounted(async () => {
   }, 2000)
   permissionPoll = setInterval(() => { void refreshPermissions() }, 30000)
   window.addEventListener('focus', refreshPermissions)
-  try { user.value = await api('/me'); await initialize() } catch { /* Login form handles expired sessions. */ }
+  try {
+    user.value = await sessionRequest('/me')
+  } catch (cause) {
+    if ((cause as { status?: number }).status !== 401) showLoginError(cause)
+  } finally {
+    checkingSession.value = false
+  }
+  if (user.value) await action(initialize)
 })
 onUnmounted(() => {
   delete window.jiaheHandleBack
@@ -608,10 +675,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div v-if="!user" class="login-shell">
-    <section class="login-intro"><div class="brand"><HeartPulse :size="32" /> 家和<span>家庭健康档案</span></div><div><p class="eyebrow">让每一次记录，都有迹可循</p><h1>家人的健康，<br>放在一起用心照顾。</h1><p>保存检查报告，关注长期变化，<br>把日常的小计划慢慢变成习惯。</p></div><small>家庭健康管理系统 · 毕业设计演示版</small></section>
-    <form class="login-card" @submit.prevent="login"><span class="eyebrow">欢迎回来</span><h2>打开家庭健康档案</h2><p class="muted">登录后查看获授权的成员资料</p><label>账号<input v-model="loginForm.username" required autocomplete="username"></label><label>密码<input v-model="loginForm.password" required type="password" autocomplete="current-password"></label><p v-if="error" class="error" role="alert">{{ error }}</p><button class="primary wide" :disabled="busy">{{ busy ? '正在登录…' : '登录' }}<ArrowUpRight :size="18" /></button><button v-if="openServerSettings" type="button" class="text-link" @click="openServerSettings()">服务器设置</button><div class="demo-credentials"><b>演示账号</b><p>管理者 demo · 家人监督 family</p><p>共同密码 Health2026!</p><small>首次启动自动建立模拟档案与指标记录。</small></div></form>
-  </div>
+  <LoginPage v-if="!user" :checking="checkingSession" :submitting="signingIn" :error="loginError"
+    :can-open-server-settings="!!openServerSettings"
+    :request-challenge="requestLoginChallenge"
+    @submit="login" @edit="clearLoginError" @server-settings="openServerSettings?.()" />
   <div v-else class="app-shell">
     <div v-if="drawer" class="drawer-overlay" @click.self="drawer = false">
     <aside class="sidebar">
@@ -624,15 +691,15 @@ onUnmounted(() => {
       <div class="account"><span class="avatar small">{{ user.name[0] }}</span><div><b>{{ user.name }}</b><small>{{ user.username }}</small></div><button class="icon-btn" aria-label="退出登录" @click="action(async () => { await api('/sessions', { method: 'DELETE' }); user = null; members = []; memberId = 0 })"><LogOut :size="18" /></button></div>
     </aside>
     </div>
-    <main ref="mainElement" :class="{ 'health-main': bottomTab === '健康' }">
-      <XiaokangChat v-if="page === '小康'" :member-id="memberId" :member-name="member?.name || ''" :member-relation="member?.relation" :can-read="!!canRead" :can-write="!!canWrite" :reports="reports" :requested-report="requestedReport" :loading="loading" :request="api" @navigate="navigate" @members="memberPicker = true" @record="canWrite ? showRecord() : navigate('健康记录')" @uploaded="refreshReports" @analyzed="requestedReport = null" />
+    <main ref="mainElement" :class="{ 'health-main': bottomTab === '健康' && pageTab === '健康' }">
+      <XiaokangChat v-if="page === '小康'" :member-id="memberId" :member-name="member?.name || ''" :member-relation="member?.relation" :can-read="!!canRead" :can-write="!!canWrite" :reports="reports" :requested-report="requestedReport" :loading="loading" :request="api" :request-response="apiResponse" @navigate="navigate" @members="memberPicker = true" @record="canWrite ? showRecord() : navigate('健康记录')" @uploaded="refreshReports" @analyzed="requestedReport = null" @open-report="openHealthReport" />
       <input ref="folderUploadInput" type="file" accept=".pdf,.png,.jpg,.jpeg" multiple hidden aria-label="病历夹文件上传" @change="upload">
       <header v-if="healthLanding" class="health-topbar">
         <h1><button :aria-current="page === '健康总览' ? 'page' : undefined" @click="navigate('健康总览')">健康</button></h1>
         <button class="health-device-tab" :aria-current="page === '健康设备' ? 'page' : undefined" @click="navigate('健康设备')">设备</button>
-        <button class="health-settings" aria-label="设置" @click="navigate('设置')"><Settings :size="22" /></button>
+        <button class="health-settings" aria-label="设置" @click="openSubpage('设置')"><Settings :size="22" /></button>
       </header>
-      <header v-else-if="healthSecondary" class="health-topbar health-subpage"><button class="health-settings" aria-label="返回健康" @click="navigate(page === '指标详情' ? '全部指标' : '健康总览')"><ArrowLeft :size="20" /></button><h1>{{ page === '指标详情' ? metricName(detailMetric, catalog) : page }}</h1></header>
+      <header v-else-if="healthSecondary" class="health-topbar health-subpage"><button class="health-settings" :aria-label="'返回' + backTarget" @click="handleBack"><ArrowLeft :size="20" /></button><h1>{{ page === '指标详情' ? metricName(detailMetric, catalog) : page }}</h1></header>
       <header v-else-if="page === '生活计划'" class="topbar plan-page-header">
         <h1>生活计划</h1>
         <button v-if="member" class="plan-member-button" :disabled="busy || loading" aria-label="切换家庭成员"
@@ -640,14 +707,18 @@ onUnmounted(() => {
           <MemberAvatar :member-id="member.id" :relation="member.relation" /><span>{{ member.name }}</span><ChevronDown :size="15" />
         </button>
       </header>
-      <header v-else-if="page !== '小康'" class="topbar"><button class="icon-btn" v-if="bottomTab !== '我的'" aria-label="打开功能菜单" @click="drawer = true"><Menu :size="24" /></button><button v-if="bottomTab === '我的' && page !== '我的'" class="icon-btn" :aria-label="'返回' + backTarget" @click="navigate(backTarget)"><ArrowLeft :size="23" /></button><div class="breadcrumb">{{ page }}</div></header>
+      <header v-else-if="page !== '小康'" class="topbar">
+        <button v-if="backTarget" class="icon-btn page-back" :aria-label="'返回' + backTarget" @click="handleBack"><ArrowLeft :size="23" /></button>
+        <div class="breadcrumb">{{ page }}</div>
+        <button v-if="pageTab === '健康' && bottomTab !== '我的'" class="icon-btn" aria-label="打开功能菜单" @click="drawer = true"><Menu :size="24" /></button>
+      </header>
       <MemberSwitcher v-if="showMemberSwitcher" class="page-member-switcher" :members="members" :selected-id="memberId" :disabled="busy || loading" @select="selectMember" @add="addMember" @edit="editMember" />
       <div v-if="page !== '小康'" class="workspace" :class="{ 'health-workspace': healthLanding || healthSecondary }">
-        <nav v-if="bottomTab === '健康' && !healthLanding && !healthSecondary" class="health-tabs" aria-label="健康档案页面"><button v-for="title in ['健康总览', '健康设备', '病历夹', '健康记录', '慢病跟踪']" :key="title" :class="{ selected: page === title }" @click="navigate(title)">{{ title.replace('健康总览', '总览').replace('健康设备', '设备').replace('健康记录', '记录').replace('慢病跟踪', '趋势') }}</button></nav>
+        <nav v-if="bottomTab === '健康' && pageTab === '健康' && !healthLanding && !healthSecondary" class="health-tabs" aria-label="健康档案页面"><button v-for="title in ['健康总览', '健康设备', '病历夹', '健康记录', '慢病跟踪']" :key="title" :class="{ selected: page === title }" @click="navigate(title)">{{ title.replace('健康总览', '总览').replace('健康设备', '设备').replace('健康记录', '记录').replace('慢病跟踪', '趋势') }}</button></nav>
         <div v-if="error" class="message error" role="alert">{{ error }}<button class="icon-btn" @click="error = ''"><X :size="16" /></button></div>
         <p v-if="uploadProgress" class="message" role="status">{{ uploadProgress }}</p>
         <div v-if="notice" class="message success" role="status">{{ notice }}<button class="icon-btn" @click="notice = ''"><X :size="16" /></button></div>
-        <div v-if="!healthLanding && !healthSecondary && !['病历夹', '我的', '健康档案', '设置', '家庭对照', '健康记忆', '生活计划'].includes(page)" class="page-heading"><div><p class="eyebrow">{{ readableDate }}</p><h1>{{ page === '健康总览' ? '照顾好每一天。' : page }}</h1><p class="muted">{{ member?.name }}的健康档案 <span class="dot">·</span> {{ member?.note }}</p></div><div class="actions"><label v-if="canWrite" class="button secondary upload"><Upload :size="17" />上传报告<input type="file" accept=".pdf,.png,.jpg,.jpeg" :disabled="busy" @change="upload"></label><button v-if="canWrite" class="primary" :disabled="busy || loading" @click="showRecord()"><Plus :size="18" />记录健康数据</button></div></div>
+        <div v-if="!healthLanding && !healthSecondary && !['病历夹', '我的', '健康档案', '设置', '家庭对照', '健康记忆', '生活计划', 'RAG 检索调试'].includes(page)" class="page-heading"><div><p class="eyebrow">{{ readableDate }}</p><h1>{{ page === '健康总览' ? '照顾好每一天。' : page }}</h1><p class="muted">{{ member?.name }}的健康档案 <span class="dot">·</span> {{ member?.note }}</p></div><div class="actions"><label v-if="canWrite" class="button secondary upload"><Upload :size="17" />上传报告<input type="file" accept=".pdf,.png,.jpg,.jpeg" :disabled="busy" aria-describedby="overview-upload-note" @change="upload"></label><small v-if="canWrite" id="overview-upload-note" class="muted">报告原图将上传至云端识别。</small><button v-if="canWrite" class="primary" :disabled="busy || loading" @click="showRecord()"><Plus :size="18" />记录健康数据</button></div></div>
         <p v-if="loading" class="empty" role="status">正在读取成员档案…</p>
         <p v-else-if="loadFailed" class="empty">成员档案加载失败。<button class="health-link" @click="loadMember">重新加载</button></p>
         <template v-else-if="member">
@@ -659,9 +730,9 @@ onUnmounted(() => {
           <HealthOverview v-if="page === '健康总览'" :key="memberId" :member-name="member.name" :day="today" :date-label="readableDate"
             :catalog="catalog" :records="observations" :plans="activePlans" :care="care" :care-pending="careLoading" :can-read="!!canRead" :can-write="!!canWrite" :can-supervise="canSupervise"
             :pinned="pinnedMetrics" :busy="busy" :insight="insightExcerpt" :insight-source="insightSource" :has-insight="!!(insightRecord || latestReport || analysisError)" :has-report="!!latestReport"
-            @navigate="navigate" @metric="openMetric" @upload="folderUploadInput?.click()" @checkin="checkin($event, '完成', today)" />
+            @navigate="openLinkedPage" @metric="openMetric" @upload="folderUploadInput?.click()" @checkin="checkin($event, '完成', today)" />
           <HealthTimeline v-if="page === '健康时间轴'" :key="memberId" :day="today" :catalog="catalog" :records="canRead ? observations : []" :reports="canRead ? reports : []"
-            :plans="canSupervise ? plans : []" :care="canRead ? care : null" @report="openHealthReport" @metric="openMetric" @navigate="navigate" />
+            :plans="canSupervise ? plans : []" :care="canRead ? care : null" @report="openHealthReport" @metric="openMetric" @navigate="openLinkedPage" />
           <section v-if="page === '健康洞察' && canRead" class="health-panel health-detail health-insight-detail">
             <div class="health-card-heading"><span class="health-icon health-ai-icon"><HeartPulse :size="22" /></span><div><h2>小康健康洞察</h2><p>{{ insightSource }}</p></div></div>
             <p v-if="analysisError" class="message error" role="alert">已保存解读读取失败。<button class="health-link" @click="loadSavedAnalysis()">重试</button></p>
@@ -672,8 +743,8 @@ onUnmounted(() => {
               <li v-for="row in (insightComparison.length ? insightComparison : insightRecord ? [insightRecord] : [])" :key="row.id">
                 <button class="health-link" @click="openMetric(row.code)">{{ metricName(row.code, catalog) }} · 记录 #{{ row.id }}<ChevronRight :size="15" /></button><small>测量日期 {{ row.measured_at.slice(0, 10) }}</small>
               </li>
-              <li v-if="care?.goals.some(goal => goal.state === 'active')"><button class="health-link" @click="navigate('慢病跟踪')">查看已保存医生目标<ChevronRight :size="15" /></button></li>
-              <li v-if="care?.followups.length"><button class="health-link" @click="navigate('复查提醒')">查看当前成员的复查安排与完成记录<ChevronRight :size="15" /></button></li>
+              <li v-if="care?.goals.some(goal => goal.state === 'active')"><button class="health-link" @click="openSubpage('慢病跟踪')">查看已保存医生目标<ChevronRight :size="15" /></button></li>
+              <li v-if="care?.followups.length"><button class="health-link" @click="openSubpage('复查提醒')">查看当前成员的复查安排与完成记录<ChevronRight :size="15" /></button></li>
               <li v-if="canSupervise && activePlans.length"><button class="health-link" @click="navigate('生活计划')">今日计划 · {{ activePlans.filter(plan => plan.logs.some(log => log.day === today && log.state === '完成')).length }}/{{ activePlans.length }} 项已完成<ChevronRight :size="15" /></button></li>
             </ul>
             <p v-if="analysis" class="health-state">AI 报告解读供查阅。诊断与用药调整请以医生评估和医嘱为准。</p>
@@ -685,7 +756,7 @@ onUnmounted(() => {
               <p class="health-state">选择 1 至 4 项 · 已选 {{ pinnedMetrics.length }} 项</p>
               <div><button v-for="code in allMetricCodes" :key="code" :aria-pressed="pinnedMetrics.includes(code)" :disabled="pinnedMetrics.includes(code) ? pinnedMetrics.length === 1 : pinnedMetrics.length === 4" @click="toggleMetric(code)">{{ metricName(code, catalog) }}<template v-if="code.startsWith('lpa')">（{{ catalog[code].unit }}）</template></button></div>
             </details>
-            <div class="health-group-heading"><h2>全部指标</h2><button class="health-link" @click="filterCode = ''; navigate('健康记录')">健康记录 <ChevronRight :size="15" /></button></div>
+            <div class="health-group-heading"><h2>全部指标</h2><button class="health-link" @click="filterCode = ''; openSubpage('健康记录')">健康记录 <ChevronRight :size="15" /></button></div>
             <div class="health-card-grid"><HealthMetricCard v-for="code in allMetricCodes" :key="code" :code="code" :catalog="catalog" :records="observations" @open="openMetric" /></div>
           </section>
           <div v-if="page === '指标详情' && canRead" class="health-detail">
@@ -713,12 +784,14 @@ onUnmounted(() => {
           </div>
           <HealthMemories v-if="page === '健康记忆'" :key="memberId" :member-id="memberId" :member-name="member.name" :can-read="!!canRead" :request="api" />
           <FamilyComparison v-if="page === '家庭对照'" :members="members" :member-id="memberId" :request="api" @records="openFamilyRecords" />
-          <MyAccount v-if="['我的', '健康档案', '设置'].includes(page)" :page="page" :user="user" :member="member" :members="members" :reports="reports" :busy="busy || loading" :request="api" @navigate="navigateArchiveLink" @edit="editMember" @upload="folderUploadInput?.click()" @logout="logout" />
+          <MyAccount v-if="['我的', '健康档案', '设置'].includes(page)" :page="page" :user="user" :member="member" :members="members" :reports="reports" :busy="busy || loading" :request="api" @navigate="openLinkedPage" @edit="editMember" @upload="folderUploadInput?.click()" @logout="logout" />
+          <RagDebug v-if="page === 'RAG 检索调试' && canManage" :key="memberId" :member-id="memberId" :reports="reports" :request="api" />
+          <p v-if="page === 'RAG 检索调试' && !canManage" class="empty">请切换到你管理的成员档案。</p>
           <button v-if="page === '设置' && openServerSettings" type="button" class="secondary" @click="openServerSettings()">服务器设置</button>
           <MedicalFolder ref="medicalFolder" v-if="page === '病历夹' && canRead" :key="memberId" :open-id="openedReport" :reports="reports" :member-id="memberId" :member-name="member.name" :can-write="!!canWrite" :request="api" @refresh="refreshReports" @upload="folderUploadInput?.click()" @record="showRecord" @analyze="analyzeReport" @confirmed="refreshConfirmedRecords" @trend="viewImportedTrend" />
           <ChronicCare v-if="page === '慢病跟踪' || page === '复查提醒'" :followups-only="page === '复查提醒'" :key="page + memberId" :member-id="memberId" :can-read="!!canRead" :can-write="!!canWrite" :request="api" @trend="viewCareTrend" @changed="invalidateCare" />
           <div v-if="page === '慢病跟踪' && canRead" class="analysis-grid full">
-            <section class="card trend-card"><div class="section-heading"><div><h2>健康指标趋势</h2><p class="muted">按实际测量日期排列</p></div><select v-model="selectedCode" aria-label="趋势指标"><option v-for="(item, code) in catalog" :key="code" :value="code">{{ item.name }}{{ String(code).startsWith('lpa') ? '（' + item.unit + '）' : '' }}</option></select></div><div class="chart-toolbar"><span>{{ catalog[selectedCode]?.unit }}</span><select v-if="conditions.length" v-model="condition" aria-label="测量条件"><option v-for="c in conditions" :key="c">{{ c }}</option></select></div><div v-if="trend.length" ref="chartElement" class="chart"></div><p v-else class="empty">录入指标后，在这里查看历史变化。</p><div class="summary"><span class="summary-icon"><Activity :size="18" /></span><div><b>记录变化摘要</b><p>{{ summary }}</p><small>根据已保存健康记录计算</small></div></div><div v-if="page === '慢病跟踪'" class="evidence"><h3>摘要来源</h3><button v-for="row in trend" :key="row.id" @click="filterCode = row.code; navigateArchiveLink('健康记录')">{{ row.measured_at.replace('T', ' ') }} · {{ row.value }} {{ catalog[row.code]?.unit }} · 记录 #{{ row.id }}<ChevronRight :size="16" /></button></div></section>
+            <section class="card trend-card"><div class="section-heading"><div><h2>健康指标趋势</h2><p class="muted">按实际测量日期排列</p></div><select v-model="selectedCode" aria-label="趋势指标"><option v-for="(item, code) in catalog" :key="code" :value="code">{{ item.name }}{{ String(code).startsWith('lpa') ? '（' + item.unit + '）' : '' }}</option></select></div><div class="chart-toolbar"><span>{{ catalog[selectedCode]?.unit }}</span><select v-if="conditions.length" v-model="condition" aria-label="测量条件"><option v-for="c in conditions" :key="c">{{ c }}</option></select></div><div v-if="trend.length" ref="chartElement" class="chart"></div><p v-else class="empty">录入指标后，在这里查看历史变化。</p><div class="summary"><span class="summary-icon"><Activity :size="18" /></span><div><b>记录变化摘要</b><p>{{ summary }}</p><small>根据已保存健康记录计算</small></div></div><div v-if="page === '慢病跟踪'" class="evidence"><h3>摘要来源</h3><button v-for="row in trend" :key="row.id" @click="filterCode = row.code; openSubpage('健康记录')">{{ row.measured_at.replace('T', ' ') }} · {{ row.value }} {{ catalog[row.code]?.unit }} · 记录 #{{ row.id }}<ChevronRight :size="16" /></button></div></section>
           </div>
           <RecordReports v-if="page === '健康记录' && canRead" :key="memberId" :reports="reports" :member-id="memberId" @open="showRecord" />
           <section v-if="page === '健康记录' && canRead" class="card records-card"><div class="section-heading"><div><h2>指标时间线</h2><p class="muted">共 {{ filteredRecords.length }} 条记录</p></div><select v-model="filterCode" aria-label="筛选指标"><option value="">全部指标</option><option v-for="(item, code) in catalog" :key="code" :value="code">{{ item.name }}{{ String(code).startsWith('lpa') ? '（' + item.unit + '）' : '' }}</option></select></div><div class="table-wrap"><table><thead><tr><th>测量时间</th><th>指标</th><th>结果</th><th>测量条件</th><th>来源与备注</th></tr></thead><tbody><tr v-for="row in filteredRecords" :key="row.id"><td>{{ row.measured_at.replace('T', ' ') }}</td><td>{{ catalog[row.code]?.name }}</td><td><b>{{ row.value }}</b> {{ catalog[row.code]?.unit }}<small class="block">{{ status(row) }}</small></td><td>{{ row.condition }}</td><td><a v-if="row.report_id" :href="`/api/v1/members/${memberId}/reports/${row.report_id}/file`" target="_blank" rel="noopener">报告 #{{ row.report_id }} ↗</a><span v-else>手动录入 #{{ row.id }}</span><small class="block">{{ row.source_kind || '人工记录' }} · {{ row.note }}</small></td></tr></tbody></table></div><p v-if="!filteredRecords.length" class="empty">暂无指标记录</p></section>
@@ -726,7 +799,7 @@ onUnmounted(() => {
             :today="today" :plans="plans" :can-read="!!canRead" :can-write="!!canWrite"
             :can-supervise="canSupervise" :request="api" :refresh="refreshPlans"
             :refresh-key="planRefreshKey" @reports="navigate('病历夹')" />
-          <template v-if="page === '家庭成员'"><div class="section-heading"><h2>家庭档案</h2><button class="health-link" @click="navigate('家庭对照')">家庭健康对照 <ChevronRight :size="15" /></button><button class="secondary" @click="memberForm = { name: '', relation: '家人', birthday: '', note: '' }; modal = '添加家庭成员'"><Plus :size="18" />添加成员</button></div><div class="member-grid"><button v-for="m in members" :key="m.id" class="card member-card" :class="{ selected: m.id === memberId }" @click="selectMember(m.id)"><span class="avatar">{{ m.name[0] }}</span><h2>{{ m.name }}</h2><p>{{ m.relation }} · {{ m.birthday }}</p><small>{{ m.note }}</small></button></div><section v-if="canManage" class="card grants-card"><div class="section-heading"><div><h2>{{ member.name }}的访问授权</h2><p class="muted">授权给指定账号，各项权限独立生效。</p></div><ShieldCheck :size="23" /></div><form class="grant-form" @submit.prevent="saveGrant"><input v-model="grantForm.username" aria-label="授权账号" placeholder="账号" required><select v-model="grantForm.scope" aria-label="授权范围"><option value="supervise">查看计划监督</option><option value="read">查看健康资料</option><option value="write">维护健康记录</option><option value="export">导出复诊资料</option></select><button class="primary" :disabled="busy">添加授权</button></form><div v-for="grant in grants" :key="grant.id" class="grant-row"><span>{{ grant.username }} · {{ { supervise: '查看计划监督', read: '查看健康资料', write: '维护健康记录', export: '导出资料' }[grant.scope] || grant.scope }}</span><button class="text-link" :disabled="busy" @click="revoke(grant.id)">撤销授权</button></div><p v-if="!grants.length" class="muted">尚未授权给其他账号。</p></section></template>
+          <template v-if="page === '家庭成员'"><div class="section-heading"><h2>家庭档案</h2><button class="health-link" @click="openSubpage('家庭对照')">家庭健康对照 <ChevronRight :size="15" /></button><button class="secondary" @click="memberForm = { name: '', relation: '家人', birthday: '', note: '' }; modal = '添加家庭成员'"><Plus :size="18" />添加成员</button></div><div class="member-grid"><button v-for="m in members" :key="m.id" class="card member-card" :class="{ selected: m.id === memberId }" @click="selectMember(m.id)"><span class="avatar">{{ m.name[0] }}</span><h2>{{ m.name }}</h2><p>{{ m.relation }} · {{ m.birthday }}</p><small>{{ m.note }}</small></button></div><section v-if="canManage" class="card grants-card"><div class="section-heading"><div><h2>{{ member.name }}的访问授权</h2><p class="muted">授权给指定账号，各项权限独立生效。</p></div><ShieldCheck :size="23" /></div><form class="grant-form" @submit.prevent="saveGrant"><input v-model="grantForm.username" aria-label="授权账号" placeholder="账号" required><select v-model="grantForm.scope" aria-label="授权范围"><option value="supervise">查看计划监督</option><option value="read">查看健康资料</option><option value="write">维护健康记录</option><option value="export">导出复诊资料</option></select><button class="primary" :disabled="busy">添加授权</button></form><div v-for="grant in grants" :key="grant.id" class="grant-row"><span>{{ grant.username }} · {{ { supervise: '查看计划监督', read: '查看健康资料', write: '维护健康记录', export: '导出资料' }[grant.scope] || grant.scope }}</span><button class="text-link" :disabled="busy" @click="revoke(grant.id)">撤销授权</button></div><p v-if="!grants.length" class="muted">尚未授权给其他账号。</p></section></template>
           <p v-if="!canRead && !['健康总览', '健康时间轴', '生活计划', '家庭成员', '我的', '健康档案', '设置', '家庭对照', '健康记忆', '生活计划'].includes(page)" class="empty">此账号拥有计划监督权限，可前往生活计划查看执行情况。</p>
         </template>
         <footer v-if="!healthLanding && !healthSecondary" class="workspace-footer">家庭健康档案 · 本地开发版</footer>

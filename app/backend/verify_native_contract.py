@@ -14,6 +14,7 @@ os.environ['OCR_WORKER'] = '0'
 for name in ['OPENAI_API_KEY', 'OPENAI_MODEL', 'ASSISTANT_API_KEY', 'ASSISTANT_MODEL']:
     os.environ.pop(name, None)
 sys.path.insert(0, str(ROOT))
+from backend.verification_login import sign_in
 from fastapi.testclient import TestClient
 from backend.main import app, engine, weekly_today
 
@@ -28,7 +29,7 @@ def verify():
     today = weekly_today()
     with TestClient(app) as client:
         assert client.get('/api/v1/members').status_code == 401
-        fixture['account'] = check(client.post('/api/v1/sessions', json={'username': 'demo', 'password': 'Health2026!'}))
+        fixture['account'] = check(sign_in(client, 'demo', 'Health2026!'))
         member = check(client.post('/api/v1/members', json={'name': '原生接口测试', 'relation': '本人', 'birthday': '2000-01-01', 'note': '合成测试资料'}))
         identifier = member['id']
         base = f'/api/v1/members/{identifier}'
@@ -85,7 +86,7 @@ def verify():
         check(client.post(base + '/grants', json={'username': 'family', 'scope': 'read'}))
         fixture['grants'] = check(client.get(base + '/grants'))
         with TestClient(app) as family:
-            check(family.post('/api/v1/sessions', json={'username': 'family', 'password': 'Health2026!'}))
+            check(sign_in(family, 'family', 'Health2026!'))
             assert check(family.get(base + '/apple-health'))['records'] == []
             assert family.get(base + '/plans').status_code == 403
         check(client.delete(base + '/apple-health'))
